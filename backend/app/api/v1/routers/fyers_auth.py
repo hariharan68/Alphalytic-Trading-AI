@@ -18,56 +18,26 @@ Step 3: GET  /api/v1/auth/fyers/status
 Step 4: DELETE /api/v1/auth/fyers/token
         → Clear token (logout from Fyers)
 """
-import hashlib
 import html
 import logging
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from app.core.config import settings
-from app.core.deps import CurrentUserId, DBSession
-from app.core.token_store import (
-    clear_access_token,
-    get_token_info,
-    set_access_token,
+from app.brokers.connections import (
+    get_active_source,
+    revoke_broker_token,
+    set_active_source,
 )
-from app.brokers.connections import save_broker_token
+from app.brokers.registry import reset_provider
+from app.core.deps import CurrentUserId, DBSession
+from app.core.token_store import clear_access_token
+from app.market_data import vendor_state
+from app.services import fyers_auth_service as svc
+from app.services.fyers_auth_service import FyersAuthError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth/fyers", tags=["fyers-auth"])
-
-
-# ─────────────────────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────────────────────
-
-def _get_app_id() -> str:
-    return settings.FYERS_APP_ID
-
-
-def _get_secret() -> str:
-    return settings.FYERS_SECRET_ID
-
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-async def _persist_fyers_token(db, access_token: str, refresh_token: str | None) -> None:
-    """Best-effort durable save of the Fyers token to broker_connections.
-    Never let a persistence hiccup break the OAuth flow — the in-memory store
-    already has the token for the live session."""
-    try:
-        await save_broker_token(
-            db, "fyers", access_token,
-            user_id=None,  # global/implicit single-user connection until M5
-            refresh_token=refresh_token,
-            meta={"app_id": settings.FYERS_APP_ID, "client_id": settings.FYERS_CLIENT_ID},
-        )
-        await db.commit()
-    except Exception:
-        logger.warning("Fyers token DB persistence failed (kept in memory)", exc_info=True)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -76,56 +46,24 @@ async def _persist_fyers_token(db, access_token: str, refresh_token: str | None)
 
 @router.get("/login")
 async def fyers_login():
-    """
-    Returns the Fyers OAuth login URL.
-    Open this URL in browser to authenticate.
-    After login, Fyers redirects to /callback with auth_code.
-    """
-    if not settings.FYERS_APP_ID or not settings.FYERS_SECRET_ID:
+    """Return the Fyers OAuth login URL. Open it in a browser to authenticate;
+    Fyers then redirects to /callback with auth_code."""
+    if not svc.is_configured():
         raise HTTPException(
-            status_code=500,
-            detail={
-                "code":    "FYERS_NOT_CONFIGURED",
-                "message": "FYERS_APP_ID and FYERS_SECRET_ID not set in .env",
-            },
+            status_code=400,
+            detail={"code": "FYERS_NOT_CONFIGURED",
+                    "message": "Save your Fyers App ID and Secret ID first"},
         )
-
     try:
-        from fyers_apiv3 import fyersModel
-
-        session = fyersModel.SessionModel(
-            client_id=_get_app_id(),
-            secret_key=_get_secret(),
-            redirect_uri=settings.FYERS_REDIRECT_URI,
-            response_type="code",
-            grant_type="authorization_code",
-        )
-
-        login_url = session.generate_authcode()
-
-        logger.info(f"Fyers login URL generated for app: {_get_app_id()}")
-
-        return {
-            "login_url":    login_url,
-            "instructions": [
-                "1. Open the login_url in your browser",
-                "2. Login with your Fyers credentials",
-                "3. After login, you will be redirected back automatically",
-                "4. Check /api/v1/auth/fyers/status to confirm token",
-            ],
-            "app_id":       _get_app_id(),
-            "redirect_uri": settings.FYERS_REDIRECT_URI,
-        }
-
+        return svc.generate_login_url()
+    except FyersAuthError as e:
+        raise HTTPException(400, detail={"code": "FYERS_NOT_CONFIGURED", "message": str(e)})
+    except ModuleNotFoundError:
+        raise HTTPException(503, detail={"code": "FYERS_SDK_MISSING",
+                                         "message": "fyers-apiv3 is not installed"})
     except Exception as e:
         logger.error(f"Fyers login URL generation failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "code":    "FYERS_LOGIN_ERROR",
-                "message": str(e),
-            },
-        )
+        raise HTTPException(500, detail={"code": "FYERS_LOGIN_ERROR", "message": "Could not start Fyers login"})
 
 
 # ─────────────────────────────────────────────────────────────
@@ -135,46 +73,26 @@ async def fyers_login():
 @router.get("/callback", response_class=HTMLResponse)
 async def fyers_callback(
     db: DBSession,
-    auth_code: str = Query(..., alias="auth_code"),
-    state:     str = Query(default="", alias="s"),
+    auth_code: str = Query(default="", alias="auth_code"),
+    code:      str = Query(default="", alias="code"),
 ):
-    """
-    Fyers redirects here after user logs in.
-    Exchanges auth_code for access_token.
-    Saves token (in-memory + encrypted in broker_connections) and shows a page.
-    """
+    """Fyers redirects here after login. Exchanges the one-time code for a token,
+    persists + activates it, and returns an HTML page. PUBLIC — an external OAuth
+    redirect cannot carry the app's bearer token; all other routes stay authed.
+    Accepts `code` as a compatibility alias for `auth_code`."""
+    one_time = (auth_code or code or "").strip()
+    if not one_time:
+        return _error_page("Missing authorization code")
     try:
-        from fyers_apiv3 import fyersModel
-
-        session = fyersModel.SessionModel(
-            client_id=_get_app_id(),
-            secret_key=_get_secret(),
-            redirect_uri=settings.FYERS_REDIRECT_URI,
-            response_type="code",
-            grant_type="authorization_code",
-        )
-
-        session.set_token(auth_code)
-        response = session.generate_token()
-
-        if response.get("code") != 200 or "access_token" not in response:
-            error_msg = response.get("message", "Token generation failed")
-            logger.error(f"Fyers token error: {response}")
-            return _error_page(error_msg)
-
-        access_token = response["access_token"]
-        set_access_token(access_token)  # fast in-memory hot path (+legacy .env)
-        # Durable, encrypted persistence. The OAuth redirect is unauthenticated,
-        # so this is the implicit global connection (user_id=None) until M5.
-        await _persist_fyers_token(db, access_token, response.get("refresh_token"))
-
-        logger.info("✓ Fyers access token generated and saved successfully")
-
+        access_token = svc.exchange_code(one_time)
+        await svc.persist_and_activate(db, access_token)
+        logger.info("✓ Fyers access token generated and saved")
         return _success_page()
-
+    except FyersAuthError as e:
+        return _error_page(str(e))
     except Exception as e:
         logger.error(f"Fyers callback error: {e}")
-        return _error_page(str(e))
+        return _error_page("Connection failed")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -183,32 +101,65 @@ async def fyers_callback(
 
 @router.get("/status")
 async def fyers_status():
-    """
-    Check if Fyers token is set and valid.
-    Also verifies by calling Fyers profile API.
-    """
-    info = get_token_info()
+    """Enriched status: configured flag + masked token metadata + a live
+    get_profile() probe (token presence alone is NOT treated as connected)."""
+    return svc.live_status()
 
-    if not info["has_token"]:
-        return {
-            "connected":  False,
-            "message":    "No token set. Visit /api/v1/auth/fyers/login",
-            **info,
-        }
 
-    # Verify token with a live API call
+# ─────────────────────────────────────────────────────────────
+# CREDENTIALS — save/inspect/remove the Fyers App ID + Secret
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/credentials")
+async def get_fyers_credentials(_uid: CurrentUserId):
+    """Whether the app is configured + the masked App ID + redirect URI. The
+    Secret ID is never returned."""
+    return svc.credentials_status()
+
+
+@router.post("/credentials")
+async def save_fyers_credentials(payload: dict, _uid: CurrentUserId):
+    """Validate and persist App ID + Secret ID (to .env + live settings). Takes
+    effect immediately — no restart. The Secret is never echoed back."""
     try:
-        from app.ingestion.providers.fyers_provider import is_connected
-        live_check = is_connected()
-    except Exception:
-        live_check = False
+        return svc.save_credentials(
+            payload.get("app_id", ""), payload.get("secret_id", "")
+        )
+    except FyersAuthError as e:
+        raise HTTPException(400, detail={"code": "FYERS_BAD_CREDENTIALS", "message": str(e)})
 
-    return {
-        "connected":   live_check,
-        "message":     "Token active — Fyers connected" if live_check
-                       else "Token set but Fyers API check failed",
-        **info,
-    }
+
+@router.delete("/credentials")
+async def delete_fyers_credentials(db: DBSession, _uid: CurrentUserId):
+    """Revoke: clear the token, remove App ID/Secret, and fall back to mock."""
+    clear_access_token()
+    svc.remove_credentials()
+    try:
+        await revoke_broker_token(db, "fyers", user_id=None)
+        if await get_active_source(db, user_id=None) is None:
+            await set_active_source(db, "mock", user_id=None)
+            vendor_state.set_active_vendor("mock")
+        await db.commit()
+    except Exception:
+        logger.warning("Fyers revoke DB step failed (creds cleared)", exc_info=True)
+    reset_provider()
+    return {"message": "Fyers credentials revoked", "active_vendor": vendor_state.get_active_vendor()}
+
+
+# ─────────────────────────────────────────────────────────────
+# MANUAL auth-code exchange (support/debug path)
+# ─────────────────────────────────────────────────────────────
+
+@router.post("/exchange")
+async def exchange_fyers_code(payload: dict, db: DBSession, _uid: CurrentUserId):
+    """Manually exchange a one-time auth code for a token (when the popup flow
+    isn't usable). Body: { "auth_code": "..." }."""
+    try:
+        access_token = svc.exchange_code(payload.get("auth_code", ""))
+        await svc.persist_and_activate(db, access_token)
+    except FyersAuthError as e:
+        raise HTTPException(502, detail={"code": "FYERS_EXCHANGE_FAILED", "message": str(e)})
+    return {"message": "Token exchanged and saved", "status": "connected"}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -216,10 +167,23 @@ async def fyers_status():
 # ─────────────────────────────────────────────────────────────
 
 @router.delete("/token")
-async def clear_fyers_token(_uid: CurrentUserId):
-    """Clear the Fyers access token."""
+async def clear_fyers_token(db: DBSession, _uid: CurrentUserId):
+    """Disconnect Fyers: clear the in-memory token and revoke the stored token.
+    If Fyers was the active data source, fall back to mock."""
     clear_access_token()
-    return {"message": "Fyers token cleared successfully"}
+    try:
+        await revoke_broker_token(db, "fyers", user_id=None)
+        if await get_active_source(db, user_id=None) is None:
+            await set_active_source(db, "mock", user_id=None)
+            vendor_state.set_active_vendor("mock")
+        await db.commit()
+    except Exception:
+        logger.warning("Fyers token DB revoke failed (cleared in memory)", exc_info=True)
+    reset_provider()
+    return {
+        "message": "Fyers token cleared successfully",
+        "active_vendor": vendor_state.get_active_vendor(),
+    }
 
 
 # ─────────────────────────────────────────────────────────────
@@ -272,8 +236,8 @@ async def set_fyers_token_manually(payload: dict, db: DBSession, _uid: CurrentUs
             },
         )
 
-    set_access_token(token)                      # in-memory hot path (+legacy .env)
-    await _persist_fyers_token(db, token, None)  # durable encrypted store
+    # Persist (hot + durable), activate Fyers, and reset provider caches.
+    await svc.persist_and_activate(db, token)
     logger.info("✓ Fyers token set manually")
 
     return {

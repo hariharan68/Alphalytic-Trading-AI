@@ -58,7 +58,11 @@ class Settings(BaseSettings):
     CACHE_TTL_OI: int = 30        # options-lab OI view + multi-strike series
 
     # ── Market Data ───────────────────────────────────────────
-    MARKET_DATA_VENDOR: Literal["mock", "fyers"] = "mock"
+    # DEFAULT / bootstrap vendor only. The LIVE active vendor is runtime state
+    # (app.market_data.vendor_state), persisted in broker_connections and
+    # switchable at runtime via /market-data/source. This value seeds the
+    # in-memory state on first boot when no persisted choice exists.
+    MARKET_DATA_VENDOR: Literal["mock", "fyers", "nuvama", "kite"] = "mock"
 
     # ── WebSockets ────────────────────────────────────────────
     # Cadence at which the WS publisher pushes fresh quotes/OI to subscribers.
@@ -92,6 +96,33 @@ class Settings(BaseSettings):
     FYERS_SECRET_ID: str = ""
     FYERS_REDIRECT_URI: str = "http://127.0.0.1:8000/api/v1/auth/fyers/callback"
     FYERS_ACCESS_TOKEN: str = ""
+
+    # ── Nuvama API Connect ─────────────────────────────────────────
+    # Nuvama (formerly Edelweiss) API Connect. Auth is a redirect-login flow:
+    # the user opens the login URL (api_key), logs in with Nuvama credentials,
+    # and is redirected to NUVAMA_REDIRECT_URI carrying a one-day `request_id`.
+    # The Python SDK (`APIConnect`) turns (api_key, api_secret, request_id) into
+    # a live session. The durable credential we persist is the request_id (the
+    # session is rebuilt from it); it is treated as the Nuvama "access token".
+    NUVAMA_API_KEY: str = ""       # app "API Key" issued by Nuvama
+    NUVAMA_API_SECRET: str = ""    # app "API Secret" (the app password)
+    NUVAMA_CLIENT_ID: str = ""     # Nuvama Client ID (e.g. 70194097)
+    NUVAMA_REDIRECT_URI: str = "https://127.0.0.1/"  # as configured in the Nuvama app
+    NUVAMA_REQUEST_ID: str = ""    # last request_id (transient; refreshed daily)
+    NUVAMA_ACCESS_TOKEN: str = ""  # last session/auth token, if the SDK exposes one
+
+    # ── Zerodha Kite Connect ───────────────────────────────────────
+    # Kite Connect (kiteconnect SDK). OAuth-like flow: open the login URL, the
+    # user logs in with Zerodha + TOTP, Zerodha redirects to KITE_REDIRECT_URI
+    # with a one-time `request_token`, which is exchanged (with the API secret,
+    # SHA-256 checksum done by the SDK) for an `access_token`. The access token
+    # expires ~06:00 IST next day → a daily re-login is required. Durable token
+    # lives encrypted in broker_connections; these .env values are a fallback.
+    KITE_API_KEY: str = ""
+    KITE_API_SECRET: str = ""
+    KITE_CLIENT_ID: str = ""       # Zerodha login id (e.g. AB1234), display only
+    KITE_REDIRECT_URI: str = "http://127.0.0.1:8000/api/v1/auth/kite/callback"
+    KITE_ACCESS_TOKEN: str = ""    # last access token (transient; refreshed daily)
 
     # ── CORS ──────────────────────────────────────────────────
     ALLOWED_ORIGINS: str = "http://localhost:5173"

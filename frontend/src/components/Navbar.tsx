@@ -530,6 +530,7 @@ const NAV_ENTRIES: NavEntry[] = [
     ],
   },
   { kind: 'item', label: 'Option Chain', to: '/option-chain', isActive: (p) => p.startsWith('/option-chain') },
+  { kind: 'item', label: 'Strategy Builder', to: '/strategy-builder', isActive: (p) => p.startsWith('/strategy-builder') },
 ]
 
 // ── Shared styles ──────────────────────────────────────────────────
