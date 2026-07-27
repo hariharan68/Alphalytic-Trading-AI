@@ -28,7 +28,7 @@ fully disconnect). See app.brokers.connections.activate_broker.
 import html
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from app.brokers.connections import (
@@ -41,7 +41,8 @@ from app.brokers.connections import (
 from app.brokers.registry import reset_provider
 from app.core import nuvama_token_store
 from app.core.config import settings
-from app.core.deps import CurrentUserId, DBSession
+from app.core.deps import CurrentUserId, DBSession, PlatformAdminId
+from app.services import audit_service as audit
 from app.market_data import vendor_state
 from app.services import nuvama_auth_service as creds
 from app.services.fyers_auth_service import FyersAuthError
@@ -63,21 +64,26 @@ async def get_nuvama_credentials(_uid: CurrentUserId):
 
 
 @router.post("/credentials")
-async def save_nuvama_credentials(payload: dict, _uid: CurrentUserId):
-    """Validate + persist Nuvama API key/secret/client id (.env + live settings)."""
+async def save_nuvama_credentials(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+    """Validate + persist Nuvama API key/secret/client id (.env + live settings).
+    PLATFORM-ADMIN ONLY — this is the shared app's broker registration."""
     try:
-        return creds.save_credentials(
+        result = creds.save_credentials(
             payload.get("api_key", ""),
             payload.get("api_secret", ""),
             payload.get("client_id", ""),
         )
     except FyersAuthError as e:
         raise HTTPException(400, detail={"code": "NUVAMA_BAD_CREDENTIALS", "message": str(e)})
+    await audit.record(db, "NUVAMA_CREDENTIALS_SET", user_id=_admin, ip=audit.ip_of(request))
+    await db.commit()
+    return result
 
 
 @router.delete("/credentials")
-async def delete_nuvama_credentials(db: DBSession, _uid: CurrentUserId):
-    """Revoke: clear the session, remove API keys, and fall back to mock."""
+async def delete_nuvama_credentials(request: Request, db: DBSession, _admin: PlatformAdminId):
+    """Revoke: clear the session, remove API keys, and fall back to mock.
+    PLATFORM-ADMIN ONLY — affects the shared feed."""
     nuvama_token_store.clear()
     creds.remove_credentials()
     try:
@@ -85,6 +91,7 @@ async def delete_nuvama_credentials(db: DBSession, _uid: CurrentUserId):
         if await get_active_source(db, user_id=None) is None:
             await set_active_source(db, "mock", user_id=None)
             vendor_state.set_active_vendor("mock")
+        await audit.record(db, "NUVAMA_CREDENTIALS_DELETE", user_id=_admin, ip=audit.ip_of(request))
         await db.commit()
     except Exception:
         logger.warning("Nuvama revoke DB step failed (creds cleared)", exc_info=True)
@@ -165,9 +172,13 @@ async def _establish_session(db, request_id: str) -> bool:
 
 
 @router.post("/session")
-async def nuvama_session(payload: dict, db: DBSession, _uid: CurrentUserId):
-    """Establish the Nuvama session from a pasted `request_id`."""
+async def nuvama_session(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+    """Establish the Nuvama session from a pasted `request_id`.
+    PLATFORM-ADMIN ONLY — connecting Nuvama switches the shared feed."""
     live = await _establish_session(db, payload.get("request_id", ""))
+    await audit.record(db, "NUVAMA_CONNECT", user_id=_admin, ip=audit.ip_of(request),
+                       detail={"via": "session", "live": live})
+    await db.commit()
     return {
         "message": "Nuvama session established" if live
                    else "Session saved — live check pending (verify SDK/credentials)",
@@ -183,6 +194,8 @@ async def nuvama_callback(db: DBSession, request_id: str = Query(..., alias="req
     when the Nuvama app's Redirect URL points at this backend."""
     try:
         live = await _establish_session(db, request_id)
+        await audit.record(db, "NUVAMA_CONNECT", user_id=None, detail={"via": "callback", "live": live})
+        await db.commit()
         return _success_page(live)
     except HTTPException as e:
         return _error_page(str(e.detail))
@@ -218,14 +231,15 @@ async def nuvama_status():
 # ─────────────────────────────────────────────────────────────
 
 @router.delete("/token")
-async def clear_nuvama_token(db: DBSession, _uid: CurrentUserId):
+async def clear_nuvama_token(request: Request, db: DBSession, _admin: PlatformAdminId):
     """Revoke Nuvama: clear the in-memory session and wipe the stored token. If
-    Nuvama was the active source, fall back to mock."""
+    Nuvama was the active source, fall back to mock. PLATFORM-ADMIN ONLY."""
     nuvama_token_store.clear()
     await revoke_broker_token(db, "nuvama", user_id=None)
     if await get_active_source(db, user_id=None) is None:
         await set_active_source(db, "mock", user_id=None)
         vendor_state.set_active_vendor("mock")
+    await audit.record(db, "NUVAMA_DISCONNECT", user_id=_admin, ip=audit.ip_of(request))
     await db.commit()
     reset_provider()
     return {"message": "Nuvama session cleared", "active_vendor": vendor_state.get_active_vendor()}

@@ -20,7 +20,6 @@ import {
 } from '../lib/format'
 import { MetricCard } from '../components/MetricCard'
 import { BiasPill } from '../components/BiasPill'
-import { Disclosure } from '../components/Disclosure'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 
 import { OptionChainTable } from '../components/OptionChainTable'
@@ -280,9 +279,6 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <div className="mt-6">
-        <Disclosure />
-      </div>
 
       {/* AI bias chip for clarity on small screens */}
       <div className="sr-only">

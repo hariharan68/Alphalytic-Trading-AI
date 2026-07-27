@@ -1,5 +1,15 @@
 # Local Setup Guide
 
+> **Shortcut — Docker.** If you have Docker, `docker compose up --build` from the
+> repo root brings up the whole stack (backend + frontend/nginx + Postgres + Redis)
+> without the manual steps below. See `developementdocs/DEPLOYMENT.md`. The manual
+> `uv` setup here remains the fastest dev inner loop and is worth understanding.
+
+> **After first login**, set `PLATFORM_ADMIN_USER_IDS=<your user id>` in
+> `backend/.env` (usually `1`) — otherwise the Settings → Broker Connect / data-source
+> controls are locked (secure default). See
+> [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#platform-administration).
+
 ## Prerequisites
 
 | Requirement | Version | Notes |

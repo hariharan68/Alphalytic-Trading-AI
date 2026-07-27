@@ -4,7 +4,16 @@ Database: **StrikfinDB** (PostgreSQL 16+)
 Connection: host/port with user + password (`postgresql+asyncpg://…`)
 ORM: SQLAlchemy 2.0 async (asyncpg driver)
 
-All market data tables are **append-only** — rows are inserted, never updated in place. The mutable tables are the auth/config set (`users`, `refresh_tokens`, `user_preferences`, `broker_connections`) and the multi-tenant plane (`organizations`, `memberships`, `roles`, `permissions`, `role_permissions`, `api_keys`, `plans`, `subscriptions`).
+All market data tables are **append-only** — rows are inserted, never updated in place. The mutable tables are the auth/config set (`users`, `refresh_tokens`, `email_tokens`, `user_preferences`, `broker_connections`, `audit_logs`) and the multi-tenant plane (`organizations`, `memberships`, `roles`, `permissions`, `role_permissions`, `api_keys`, `plans`, `subscriptions`).
+
+> **Row-Level Security (defense-in-depth).** Migration `c3f1a9b7e2d4` enables RLS
+> on the user-owned tables (`broker_connections`, `refresh_tokens`,
+> `user_preferences`, `audit_logs`) keyed on the `app.user_id` session var, plus a
+> non-superuser `strikfin_app` role. It is **inert until the app runs under that
+> role** (`DB_USER=strikfin_app`); app-layer `WHERE user_id` scoping is the primary
+> control. The org plane (`organizations`/`memberships`/`api_keys`/`subscriptions`)
+> has RLS on `app.tenant_id` from migration `359a6ec8421d`. See
+> `developementdocs/RLS_DEPLOYMENT.md`.
 
 ---
 
@@ -24,10 +33,11 @@ Application accounts. Each user gets a personal `organization` on register (mult
 | `state` | VARCHAR(64) | Yes | NULL | Settings-page profile field |
 | `auth_provider` | VARCHAR(20) | No | `'email'` | `email` / future OAuth providers |
 | `is_active` | BOOLEAN | No | `True` | Soft-disable without deleting |
+| `email_verified` | BOOLEAN | No | `false` | Set true by the verification flow. New sign-ups start unverified; existing rows backfilled `true` (migration `d4e2b8c1f6a7`). Login is blocked for unverified users only when `EMAIL_VERIFICATION_REQUIRED=true`. |
 | `created_at` | DATETIME | No | `utcnow()` | |
 | `last_login_at` | DATETIME | Yes | NULL | Updated on each login |
 
-**Relationships:** one-to-many → `refresh_tokens`, `audit_logs`; one-to-one → `user_preferences`
+**Relationships:** one-to-many → `refresh_tokens`, `email_tokens`, `audit_logs`; one-to-one → `user_preferences`
 
 ---
 
@@ -63,6 +73,24 @@ Stores hashed refresh tokens for token rotation. Revoked tokens are soft-deleted
 | `created_at` | DATETIME | No | `utcnow()` | |
 
 **Indexes:** `ix_refresh_tokens_user` on (`user_id`)
+
+---
+
+### `email_tokens`
+
+Single-use, hashed tokens for email verification and password reset (migration `d4e2b8c1f6a7`). Only the SHA-256 hash is stored, like `refresh_tokens`; the raw token travels only in the emailed link.
+
+| Column | Type | Nullable | Default | Notes |
+|---|---|---|---|---|
+| `id` | BIGINT | No | autoincrement PK | |
+| `user_id` | BIGINT | No | FK → `users` (CASCADE) | |
+| `purpose` | VARCHAR(20) | No | — | `verify_email` \| `reset_password` |
+| `token_hash` | VARCHAR(255) | No | — | SHA-256 of the raw token. Unique. |
+| `expires_at` | DATETIME | No | — | Verify: 24h; reset: 60m (configurable) |
+| `consumed_at` | DATETIME | Yes | NULL | Set when used; a token is valid while NULL and unexpired |
+| `created_at` | DATETIME | No | `utcnow()` | |
+
+**Indexes:** `ix_email_tokens_user_purpose` on (`user_id`, `purpose`). A password reset consumes the token and revokes all of the user's refresh tokens.
 
 ---
 

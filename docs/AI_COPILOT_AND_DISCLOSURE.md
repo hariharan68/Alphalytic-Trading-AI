@@ -54,11 +54,11 @@ Requires `OPENAI_API_KEY` to be set.
 
 ### `LLM_PROVIDER=anthropic`
 
-Uses `anthropic.AsyncAnthropic` with model `claude-sonnet-4-6`:
+Uses `anthropic.AsyncAnthropic` with model `claude-haiku-4-5-20251001`:
 
 ```python
 await client.messages.create(
-    model="claude-sonnet-4-6",
+    model="claude-haiku-4-5-20251001",
     max_tokens=300,
     system=_SYSTEM_PROMPT,
     messages=[{"role": "user", "content": f"Market context:\n{json.dumps(ctx)}\n\nQuestion: {question}"}]
@@ -98,6 +98,11 @@ The system prompt injected into every LLM call enforces these hard rules:
 6. Keep answers concise — 3 to 5 sentences maximum.
 7. End every response with: *"This is AI-generated market intelligence, not investment advice."*
 
+> **Rule 7 is enforced server-side, not left to the model.** Every copilot answer
+> (OpenAI, Anthropic, or rule-based) passes through `copilot._ensure_disclosure()`,
+> which appends the disclosure if it isn't already present — so no response can
+> ship without it, even if the LLM omits it.
+
 ---
 
 ## SEBI Compliance Mechanism
@@ -113,9 +118,13 @@ DISCLOSURE_MODE = "intelligence"
 
 It is persisted to the DB on every signal write and returned in every `AISignalOut` response.
 
-### Disclaimer — Always Present
+### Disclaimer — On Every Surface
 
-Every endpoint that returns AI-computed outputs includes a `disclaimer` field:
+The frontend renders the SEBI `<Disclosure/>` bar on **every** analytics page via
+a single wrapper in `AppLayout` (not per-page), so it can't be missing from any
+surface; the Copilot page keeps an additional AI-specific note.
+
+Every endpoint that returns AI-computed outputs also includes a `disclaimer` field:
 
 ```
 "AI-generated intelligence only. NOT investment advice. 
@@ -145,7 +154,7 @@ The `entry_ref`, `stop_ref`, and `target_ref` fields in AI signals are computed 
 
 ### Audit Trail
 
-Every copilot question and every signal generation is traceable via the `audit_logs` table and the `ai_trade_signals` append-only table. The model version (`synthesizer-v1.1`) is persisted with each record for reproducibility.
+Every copilot question and every signal generation is traceable via the `audit_logs` table and the `ai_trade_signals` append-only table. The model version (`synthesizer-v1.1`) is persisted with each record for reproducibility. The audit log also records **broker-connection and credential changes** (connect / disconnect / switch / revoke / credentials set-delete) with the acting user id + IP — see `services/audit_service.py`.
 
 ---
 

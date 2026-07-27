@@ -37,16 +37,31 @@ logger = logging.getLogger(__name__)
 # Encryption
 # ─────────────────────────────────────────────────────────────
 
-def _fernet():
-    from cryptography.fernet import Fernet
+def _derived_key() -> bytes:
+    """Legacy key derived from SECRET_KEY. Kept ONLY so tokens encrypted before a
+    dedicated BROKER_TOKEN_ENC_KEY was set can still be decrypted."""
+    digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
 
-    key = settings.BROKER_TOKEN_ENC_KEY.strip()
-    if not key:
-        # Derive a valid 32-byte urlsafe-base64 Fernet key from SECRET_KEY so no
-        # extra env var is required in dev. Deterministic → survives restarts.
-        digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-        key = base64.urlsafe_b64encode(digest).decode("ascii")
-    return Fernet(key.encode("ascii") if isinstance(key, str) else key)
+
+def _fernet():
+    """Encryptor for broker tokens.
+
+    Security: a dedicated BROKER_TOKEN_ENC_KEY is preferred so a SECRET_KEY leak
+    (used for JWT signing) does NOT also expose broker tokens. When it is set, new
+    tokens are encrypted with it; the SECRET_KEY-derived key is kept as a
+    secondary DECRYPT-only key (via MultiFernet) so previously-stored tokens keep
+    working — setting the dedicated key never disconnects a connected broker.
+    When it is unset, we fall back to the derived key alone (dev convenience).
+    """
+    from cryptography.fernet import Fernet, MultiFernet
+
+    explicit = settings.BROKER_TOKEN_ENC_KEY.strip()
+    if explicit:
+        # Primary (encrypt + decrypt) = dedicated key; secondary (decrypt only) =
+        # legacy derived key. MultiFernet encrypts with the first, decrypts with any.
+        return MultiFernet([Fernet(explicit.encode("ascii")), Fernet(_derived_key())])
+    return Fernet(_derived_key())
 
 
 def encrypt(plaintext: Optional[str]) -> Optional[str]:

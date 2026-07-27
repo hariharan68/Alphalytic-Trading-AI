@@ -17,7 +17,7 @@ kept). Secrets/tokens are never returned or logged.
 import html
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from app.brokers.connections import (
@@ -27,7 +27,8 @@ from app.brokers.connections import (
 )
 from app.brokers.registry import reset_provider
 from app.core import kite_token_store
-from app.core.deps import CurrentUserId, DBSession
+from app.core.deps import CurrentUserId, DBSession, PlatformAdminId
+from app.services import audit_service as audit
 from app.market_data import vendor_state
 from app.services import kite_auth_service as svc
 from app.services.fyers_auth_service import FyersAuthError
@@ -43,22 +44,29 @@ async def get_kite_credentials(_uid: CurrentUserId):
 
 
 @router.post("/credentials")
-async def save_kite_credentials(payload: dict, _uid: CurrentUserId):
+async def save_kite_credentials(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+    """PLATFORM-ADMIN ONLY — the shared app's Kite registration."""
     try:
-        return svc.save_credentials(
+        result = svc.save_credentials(
             payload.get("api_key", ""),
             payload.get("api_secret", ""),
             payload.get("client_id", ""),
         )
     except FyersAuthError as e:
         raise HTTPException(400, detail={"code": "KITE_BAD_CREDENTIALS", "message": str(e)})
+    await audit.record(db, "KITE_CREDENTIALS_SET", user_id=_admin, ip=audit.ip_of(request))
+    await db.commit()
+    return result
 
 
 @router.delete("/credentials")
-async def delete_kite_credentials(db: DBSession, _uid: CurrentUserId):
+async def delete_kite_credentials(request: Request, db: DBSession, _admin: PlatformAdminId):
+    """PLATFORM-ADMIN ONLY — affects the shared feed."""
     kite_token_store.clear()
     svc.remove_credentials()
     await _revoke_and_fallback(db)
+    await audit.record(db, "KITE_CREDENTIALS_DELETE", user_id=_admin, ip=audit.ip_of(request))
+    await db.commit()
     reset_provider()
     return {"message": "Kite credentials revoked", "active_vendor": vendor_state.get_active_vendor()}
 
@@ -88,6 +96,8 @@ async def kite_callback(
     try:
         access_token = svc.exchange_request_token(rt)
         await svc.persist_and_activate(db, access_token)
+        await audit.record(db, "KITE_CONNECT", user_id=None, detail={"via": "oauth_callback"})
+        await db.commit()
         logger.info("✓ Kite access token generated and saved")
         return _success_page()
     except FyersAuthError as e:
@@ -104,18 +114,22 @@ async def kite_status():
 
 
 @router.delete("/token")
-async def clear_kite_token(db: DBSession, _uid: CurrentUserId):
-    """Disconnect Kite (keep app credentials). Falls back to mock if it was active."""
+async def clear_kite_token(request: Request, db: DBSession, _admin: PlatformAdminId):
+    """Disconnect Kite (keep app credentials). Falls back to mock if it was active.
+    PLATFORM-ADMIN ONLY."""
     kite_token_store.clear()
     await _revoke_and_fallback(db)
+    await audit.record(db, "KITE_DISCONNECT", user_id=_admin, ip=audit.ip_of(request))
+    await db.commit()
     reset_provider()
     return {"message": "Kite disconnected", "active_vendor": vendor_state.get_active_vendor()}
 
 
 @router.post("/instruments/sync")
-async def sync_kite_instruments(_uid: CurrentUserId):
+async def sync_kite_instruments(_admin: PlatformAdminId):
     """Force a fresh download of the Kite instrument dump (option/futures
-    catalog). Runs on the public instruments endpoint (no token needed)."""
+    catalog). Runs on the public instruments endpoint (no token needed).
+    PLATFORM-ADMIN ONLY — mutates the shared instrument cache."""
     from app.ingestion.providers.kite_provider import sync_instruments
     try:
         return sync_instruments()

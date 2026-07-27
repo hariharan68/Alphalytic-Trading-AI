@@ -2,7 +2,7 @@
 
 Strikfin is an institutional-grade market intelligence terminal for India's benchmark indices — NIFTY 50 and SENSEX — that fuses options open-interest analytics, an Options Lab (intraday OI build-up, multi OI & volume, multistrike OI change, put-call ratio, max pain, and gamma exposure), a multi-factor AI bias signal with outcome scoring, smart-money signal detection, FII/DII flow interpretation, news sentiment scoring, and an AI-grounded copilot into a single, real-time dashboard. Charts run on Apache ECharts; the UI ships four themes (classic / warm / dark / terminal) and DB-backed per-user settings. All outputs carry a mandatory SEBI-aligned disclosure label; the platform is explicitly positioned as market intelligence, not investment advice.
 
-> **Multi-tenant ready.** A tenancy plane (organizations, roles/permissions, memberships, API keys, plans, subscriptions) and per-broker connections back a SaaS deployment path — see [SAAS_MIGRATION_NOTES.md](SAAS_MIGRATION_NOTES.md).
+> **Multi-tenant & production-hardened.** A tenancy plane (organizations, roles/permissions, memberships, API keys, plans, subscriptions) plus a v0.9 hardening pass: platform-admin gating on the shared feed, prepared Postgres RLS, email verification + password reset, forced AI disclosure + audit logging, structured logs/metrics/health, and Docker + CI. See [SAAS_MIGRATION_NOTES.md](SAAS_MIGRATION_NOTES.md), [CHANGELOG.md](CHANGELOG.md#v09), and `developementdocs/` (deployment, backup/DR, broker-reauth, RLS, real-time streaming design).
 
 ---
 
@@ -16,8 +16,9 @@ Strikfin is an institutional-grade market intelligence terminal for India's benc
 | **ORM** | SQLAlchemy 2.0 async + asyncpg |
 | **Migrations** | Alembic 1.14 |
 | **Auth** | JWT (python-jose) + bcrypt password hashing |
-| **LLM (optional)** | OpenAI `gpt-4o-mini` or Anthropic `claude-sonnet-4-6` |
-| **Market data** | Fyers API v3 (live) or built-in mock provider |
+| **LLM (optional)** | OpenAI `gpt-4o-mini` or Anthropic `claude-haiku-4-5-20251001` (disclosure enforced server-side) |
+| **Market data** | Runtime-switchable: Fyers API v3 · Nuvama (APIConnect) · Zerodha Kite · built-in mock |
+| **Deployment** | Docker + docker-compose (backend + frontend/nginx + Postgres + Redis); GitHub Actions CI |
 | **Frontend framework** | React 19 + Vite 8 |
 | **Routing** | React Router 7 |
 | **State management** | Zustand 5 |
@@ -31,6 +32,8 @@ Strikfin is an institutional-grade market intelligence terminal for India's benc
 ---
 
 ## Quick Start
+
+> **Docker (whole stack):** `docker compose up --build` brings up backend + frontend (nginx) + Postgres + Redis. See `developementdocs/DEPLOYMENT.md`. The local `uv` workflow below is the fastest dev inner loop.
 
 ### Prerequisites
 
@@ -138,3 +141,6 @@ Strikfin (ATT)/
 | [TESTING.md](TESTING.md) | Test coverage, how to run tests, known gaps |
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
 | [ROADMAP.md](ROADMAP.md) | Planned features, known limitations |
+| [SAAS_MIGRATION_NOTES.md](SAAS_MIGRATION_NOTES.md) | Multi-tenant plane, RLS, platform-admin |
+
+**Operational / design docs** live in `developementdocs/`: `DEPLOYMENT.md` (Docker/compose/CI/migrations), `BACKUP_DR.md` (pg_dump + PITR), `BROKER_REAUTH_RUNBOOK.md`, `RLS_DEPLOYMENT.md`, `REALTIME_STREAMING_ARCHITECTURE.md` (Phase-6 design).

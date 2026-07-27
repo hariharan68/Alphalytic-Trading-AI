@@ -3,10 +3,13 @@ import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { Zap } from 'lucide-react'
 import { Navbar } from './components/Navbar'
+import { Disclosure } from './components/Disclosure'
 import { ToastProvider } from './components/ui/Toast'
 import { useAuthStore } from './stores/authStore'
 import { restoreSession } from './lib/session'
+import { LandingPage } from './pages/landing/LandingPage'
 import { LoginPage } from './pages/LoginPage'
+import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from './pages/auth/AuthFlow'
 import { DashboardPage } from './pages/DashboardPage'
 import { OptionsPage } from './pages/OptionsPage'
 import { SmartMoneyPage } from './pages/SmartMoneyPage'
@@ -58,7 +61,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
   }, [accessToken])
 
   if (status === 'checking') return <Splash />
-  if (status === 'denied') return <Navigate to="/" replace />
+  if (status === 'denied') return <Navigate to="/login" replace />
   return <>{children}</>
 }
 
@@ -72,6 +75,10 @@ function AppLayout() {
         <div key={location.pathname} className="animate-page">
           <Outlet />
         </div>
+        {/* SEBI compliance: a disclaimer renders on EVERY analytics surface. */}
+        <div className="mt-8">
+          <Disclosure />
+        </div>
       </main>
     </div>
   )
@@ -82,7 +89,12 @@ export default function App() {
     <ToastProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<LoginPage />} />
+          {/* Public marketing surface; `/login` is the auth entry point. */}
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route
             element={
               <RequireAuth>

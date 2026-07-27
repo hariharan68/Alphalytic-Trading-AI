@@ -48,6 +48,12 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 - [x] **Multi-tenant plane** (orgs / roles / permissions / memberships / api_keys / plans / subscriptions) + `broker_connections` + DB-driven `instruments` master
 - [x] **Alembic migrations live** (`env.py` wired, real version history) — `ck_ocr_iv` IV=0 bug resolved (persist NULL)
 - [x] **Fyers `quotes()` throttle hardening** — one batched refresh + chain-derive fallback (`_spot_and_fut_from_chain`)
+- [x] **Production-readiness hardening (5 phases, v0.9)** — see [CHANGELOG](CHANGELOG.md#v09):
+  - [x] Tenant safety: platform-admin gate + reversible RLS migration (`strikfin_app` role)
+  - [x] Auth lifecycle: email verification + password reset + Redis-backed rate limiting
+  - [x] Compliance: SEBI disclaimer on every page, forced AI disclosure, broker/credential audit log, split token-encryption key
+  - [x] Observability: structured logs (req/user id), metrics, `/health/ready` + `/health/detailed` + `/metrics`
+  - [x] Deployment: Docker + docker-compose + GitHub Actions CI + backup/DR + broker-reauth runbooks
 
 ### Near-Term
 
@@ -67,8 +73,9 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 
 ### Long-Term
 
-- [ ] Full multi-tenant activation (RLS enforcement, per-org data isolation, billing) — the tenancy tables/plane exist; wire enforcement end-to-end
-- [ ] Production deployment configuration (Docker, reverse proxy, HTTPS)
+- [ ] **Real-time tick streaming (Phase 6)** — replace REST polling with Fyers `FyersDataSocket` streaming (kills 429/mock, true live ticks); Redis pub/sub fan-out through the existing WS manager. **Designed** in `developementdocs/REALTIME_STREAMING_ARCHITECTURE.md`; awaiting implementation.
+- [ ] Full multi-tenant activation — RLS is **prepared** (migration + `strikfin_app` role); activate by running under the non-superuser role. Remaining: per-user broker tokens, billing.
+- [x] Production deployment configuration — Docker + docker-compose + nginx + GitHub Actions CI shipped (v0.9). HTTPS/reverse-proxy termination is deployment-environment specific.
 - [ ] SENSEX option chain support through Fyers (currently mock data only for SENSEX)
 - [ ] Backtesting harness for the synthesizer bias signal (using `signal_outcomes`)
 
@@ -84,18 +91,24 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 | No real ATR — `atr_20` estimated as `spot × 0.015` | No OHLC history | Add ATR computation from `index_live_data` |
 | Smart-money signals not persisted to `smart_money_signals` table | Router computes and returns without DB write | Add DB persistence in a SmartMoneyService |
 | `rolling_5d_fii_net` and `rolling_20d_fii_net` are random approximations | Mock provider, no DB history | Query `institutional_activity` for rolling sums |
-| No production deployment docs | Not yet needed | Add Docker and Nginx config when deploying |
+| Market data is REST-polled (not tick-streamed) | Provider uses `quotes()` polling; can hit 429 → mock fallback | Planned Phase-6 tick streaming (`developementdocs/REALTIME_STREAMING_ARCHITECTURE.md`) |
 
 ---
 
 ## Deployment Plans
 
-<!-- TODO: confirm — document the intended production deployment target here -->
+Deployment configuration now exists (v0.9): `docker-compose.yml` (Postgres +
+Redis + backend + frontend), `backend/Dockerfile` (uv), `frontend/Dockerfile`
+(Vite build → nginx proxying `/api`+WS), and GitHub Actions CI. Migrations run as
+a deliberate step (entrypoint `RUN_MIGRATIONS` or a one-off job), not on app boot.
+See `developementdocs/DEPLOYMENT.md`, `BACKUP_DR.md`, `BROKER_REAUTH_RUNBOOK.md`.
 
-No production deployment configuration exists at this time. The application is currently designed for local single-machine use.
+Quick start:
+```bash
+docker compose up --build
+# frontend :5173 (nginx) · backend :8000 · postgres · redis
+```
 
-Likely future stack:
-- Backend: Uvicorn behind Nginx or Azure App Service
-- Database: Managed PostgreSQL (Azure Database for PostgreSQL / Amazon RDS) or self-hosted PostgreSQL
-- Frontend: Static build served via Nginx or Azure Static Web Apps
-- Environment: Docker Compose for local parity; Azure Container Apps or similar for production
+Production notes: terminate HTTPS at your proxy/LB and set `TRUST_PROXY_HEADERS=true`;
+set a dedicated `BROKER_TOKEN_ENC_KEY` and `PLATFORM_ADMIN_USER_IDS`; activate RLS
+(`DB_USER=strikfin_app`); configure `SMTP_*` for real email.

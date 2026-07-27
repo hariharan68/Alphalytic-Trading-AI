@@ -23,6 +23,22 @@ npm run dev
 
 ---
 
+## Docker (whole stack in one command)
+
+For a production-like run (backend + frontend + Postgres + Redis), use Docker
+instead of the local commands below:
+
+```bash
+docker compose up --build
+# frontend :5173 (nginx) · backend :8000 · postgres · redis
+```
+
+The backend container applies migrations on start (`RUN_MIGRATIONS=true`). See
+`developementdocs/DEPLOYMENT.md` for env, migrations-for-multi-replica, and RLS
+activation. The local `uv run` workflow below stays the fastest inner loop for dev.
+
+---
+
 ## Backend
 
 | Task | Command |
@@ -69,6 +85,9 @@ Run these from the `frontend/` directory.
 | Backend API | http://127.0.0.1:8000 |
 | API docs (Swagger) | http://localhost:8000/api/docs |
 | Frontend | http://localhost:5173 |
+| Liveness | http://localhost:8000/health |
+| Readiness (DB+Redis) | http://localhost:8000/health/ready |
+| Metrics / detailed health | `/metrics`, `/health/detailed` (platform-admin only) |
 
 ---
 

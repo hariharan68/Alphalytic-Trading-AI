@@ -135,6 +135,34 @@ export async function getMe(): Promise<User> {
 }
 
 // ---------------------------------------------------------------------------
+// Email verification / password reset (public — no auth required)
+// ---------------------------------------------------------------------------
+export interface MessageResponse {
+  message: string
+  /** Populated ONLY in development without SMTP so the flow is testable. */
+  dev_link?: string | null
+}
+
+export async function forgotPassword(email: string): Promise<MessageResponse> {
+  const { data } = await api.post<MessageResponse>('/auth/forgot-password', { email })
+  return data
+}
+
+export async function resetPassword(token: string, new_password: string): Promise<void> {
+  await api.post('/auth/reset-password', { token, new_password })
+}
+
+export async function verifyEmail(token: string): Promise<User> {
+  const { data } = await api.post<User>('/auth/verify-email', { token })
+  return data
+}
+
+export async function resendVerification(email: string): Promise<MessageResponse> {
+  const { data } = await api.post<MessageResponse>('/auth/verify-email/resend', { email })
+  return data
+}
+
+// ---------------------------------------------------------------------------
 // Profile / preferences / plan (Settings page)
 // ---------------------------------------------------------------------------
 export interface ProfileUpdate {

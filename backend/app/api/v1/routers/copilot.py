@@ -22,6 +22,19 @@ from app.services.signal_service import SignalService
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/copilot", tags=["copilot"])
 
+# SEBI + AI-usage disclosure appended to EVERY copilot answer. Never rely on the
+# LLM to include it — enforce it server-side so no response can ship without it.
+_DISCLOSURE = "This is AI-generated market intelligence, not investment advice."
+
+
+def _ensure_disclosure(answer: str) -> str:
+    """Guarantee the mandatory disclosure is present. Appends it unless the text
+    already ends with an equivalent line (so we never duplicate it)."""
+    text = (answer or "").strip()
+    if "not investment advice" in text.lower():
+        return text
+    return f"{text}\n\n{_DISCLOSURE}" if text else _DISCLOSURE
+
 # ─────────────────────────────────────────────────────────────
 # SYSTEM PROMPT
 # ─────────────────────────────────────────────────────────────
@@ -116,9 +129,7 @@ def _rule_based_answer(question: str, ctx: dict) -> str:
     """
     q = question.lower()
 
-    DISCLOSURE = (
-        "This is AI-generated market intelligence, not investment advice."
-    )
+    DISCLOSURE = _DISCLOSURE
 
     # ── Bias / direction ──────────────────────────────────────
     if any(w in q for w in ["bullish", "bearish", "bias", "direction", "outlook"]):
@@ -256,7 +267,7 @@ async def ask_copilot(
                 api_key=settings.ANTHROPIC_API_KEY
             )
             resp = await client.messages.create(
-                model="claude-sonnet-4-6",
+                model="claude-haiku-4-5-20251001",
                 max_tokens=300,
                 system=_SYSTEM_PROMPT,
                 messages=[
@@ -282,7 +293,7 @@ async def ask_copilot(
         answer = _rule_based_answer(body.question, ctx)
 
     return CopilotResponse(
-        answer=answer,
+        answer=_ensure_disclosure(answer),  # enforced server-side, always present
         sources=sources,
         confidence=ctx.get("ai_confidence") or 0.60,
     )

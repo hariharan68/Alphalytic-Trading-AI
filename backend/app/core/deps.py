@@ -135,6 +135,18 @@ async def get_tenant_context(
         sub = payload.get("sub")
         user_id = int(sub) if sub else None
         if user_id is not None:
+            # Transaction-local RLS scope for the USER-OWNED tables (broker
+            # connections, refresh tokens, preferences, audit) — set whenever the
+            # caller is known, even before an org resolves. Best-effort: never
+            # break a request. See migration c3f1a9b7e2d4.
+            try:
+                await db.execute(
+                    text("SELECT set_config('app.user_id', :uid, true)"),
+                    {"uid": str(user_id)},
+                )
+            except Exception:
+                pass
+
             preferred = payload.get("org")
             active = await resolve_active_org(db, user_id, preferred_org_id=preferred)
             if active is not None:
@@ -144,7 +156,7 @@ async def get_tenant_context(
                     role=active.role,
                     permissions=active.permissions,
                 )
-                # Transaction-local RLS scope; best-effort (never break a request).
+                # Transaction-local RLS scope for the org plane; best-effort.
                 try:
                     await db.execute(
                         text("SELECT set_config('app.tenant_id', :tid, true)"),
@@ -210,6 +222,43 @@ def require_permission(permission: str):
     return _checker
 
 
+async def require_platform_admin(
+    user_id: int = Depends(get_current_user_id),
+) -> int:
+    """Dependency: 403 unless the caller is a configured PLATFORM admin.
+
+    Guards operations on SHARED, cross-tenant state — chiefly the active
+    market-data source (which broker feeds the global chain/spot every tenant
+    reads) and the shared app's broker credentials. These are NOT per-user
+    actions: one user switching or revoking the feed affects everyone, so org
+    "owner" (every user owns their personal org) is too weak. The allowlist is
+    `settings.PLATFORM_ADMIN_USER_IDS`; empty means locked for all (secure
+    default — the operator sets their own id to regain control).
+
+    Returns the caller's user_id so handlers can audit who made the change.
+    """
+    from app.core.config import settings
+
+    admins = settings.platform_admin_ids
+    if not admins:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "PLATFORM_ADMIN_NOT_CONFIGURED",
+                "message": (
+                    "Platform data-source control is locked. Set "
+                    "PLATFORM_ADMIN_USER_IDS in the backend .env to your user id."
+                ),
+            },
+        )
+    if user_id not in admins:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Platform administrator access required"},
+        )
+    return user_id
+
+
 def require_role(role: str):
     """Dependency factory: 403 unless the active org role equals `role`."""
     async def _checker(ctx: TenantContext = Depends(get_tenant_context)) -> TenantContext:
@@ -236,6 +285,7 @@ def require_role(role: str):
 
 DBSession     = Annotated[AsyncSession, Depends(get_db)]
 CurrentUserId = Annotated[int, Depends(get_current_user_id)]
+PlatformAdminId = Annotated[int, Depends(require_platform_admin)]
 OptionalUserId = Annotated[Optional[int], Depends(get_optional_user_id)]
 TenantCtx     = Annotated[TenantContext, Depends(get_tenant_context)]
 InstrumentRefDep = Annotated[InstrumentRef, Depends(get_instrument_ref)]

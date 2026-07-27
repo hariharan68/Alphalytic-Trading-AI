@@ -109,6 +109,7 @@ class UserOut(BaseModel):
     state:         Optional[str] = None
     auth_provider: str = "email"
     is_active:     bool
+    email_verified: bool = True
     created_at:    datetime
     last_login_at: Optional[datetime]
 
@@ -152,6 +153,39 @@ class ProfileUpdate(BaseModel):
         if v is not None and len(v) > 64:
             raise ValueError("State too long (max 64)")
         return v
+
+
+# ── Email verification / password reset ───────────────────────
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token:        str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_min_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters")
+        return v
+
+
+class MessageResponse(BaseModel):
+    """Generic success envelope. `dev_link` is populated ONLY in development when
+    SMTP is not configured, so the email flow is testable without a mail server;
+    it is always null in production."""
+    message:  str
+    dev_link: Optional[str] = None
 
 
 CallPutScheme = Literal["classic", "inverted"]

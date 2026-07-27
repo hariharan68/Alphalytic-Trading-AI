@@ -5,6 +5,8 @@
 
 > **The core platform (M0–M5) is complete: multi-instrument, multi-broker, multi-tenant.** M6+ is breadth — additive feature modules on the finished core. **First shipped: real-time WebSocket live feeds.**
 
+> **v0.9 production-hardening (2026-07-25) — the RLS/isolation plane is now wired.** Postgres RLS on the user-owned tables (`broker_connections`/`refresh_tokens`/`user_preferences`/`audit_logs`) via `app.user_id`, plus a non-superuser `strikfin_app` role (migration `c3f1a9b7e2d4`) — **prepared, inert until `DB_USER=strikfin_app`** (`developementdocs/RLS_DEPLOYMENT.md`). App-layer scoping stays primary. Added: a **platform-admin gate** (`PLATFORM_ADMIN_USER_IDS`) on the shared market-data source + broker credentials; **audit logging** of broker/credential/source changes; email verification + password reset; forced AI disclosure; structured logs/metrics/health; Docker + CI. **Decision refined:** the market-data feed is a **single shared platform connection** (per-user broker tokens deferred to when the app shows per-user account data). See [CHANGELOG](CHANGELOG.md#v09).
+
 > **As of M3 the backend, and as of M4 the frontend, support any instrument.** Add a row to the `instruments` table → it appears in the catalog/search and flows through the whole app with no code change.
 **Related:** full 24-section architecture in the approved plan (`snoopy-shimmying-zephyr.md`); this doc is the running engineering log.
 
