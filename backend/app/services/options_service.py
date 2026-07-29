@@ -191,11 +191,7 @@ class OptionsService:
         # ── 3. Persist snapshot (scheduler only) ──────────────
         now = datetime.now(timezone.utc)
 
-        # Never persist a no-data snapshot: an empty chain or the Kite
-        # "unavailable" sentinel would write a junk row (atm 0, no strikes) and
-        # pollute the OI/GEX history. Read requests (persist=False) still return
-        # the computed payload.
-        if persist and raw_rows and chain_data.get("source") != "unavailable":
+        if persist:
             expiry_str = chain_data.get("expiry_date") or "2026-06-26"
             try:
                 expiry_dt = datetime.strptime(expiry_str, "%Y-%m-%d").date()
@@ -210,7 +206,7 @@ class OptionsService:
             future_price = None
             try:
                 fut = get_futures(instrument_id)
-                if fut.get("source") not in ("mock_fallback", "unavailable") and (fut.get("last_price") or 0) > 0:
+                if fut.get("source") != "mock_fallback" and (fut.get("last_price") or 0) > 0:
                     future_price = fut["last_price"]
             except Exception:
                 logger.warning("futures fetch for snapshot failed for instrument %s", instrument_id, exc_info=True)

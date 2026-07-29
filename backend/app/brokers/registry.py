@@ -20,6 +20,7 @@ import logging
 from typing import Optional
 
 from app.brokers.base import BrokerAdapter
+from app.core.config import settings
 from app.instruments import InstrumentRef
 
 logger = logging.getLogger(__name__)
@@ -31,19 +32,13 @@ def _build(vendor: str) -> BrokerAdapter:
     if vendor == "fyers":
         from app.brokers.fyers import FyersAdapter
         return FyersAdapter()
-    if vendor == "nuvama":
-        from app.brokers.nuvama import NuvamaAdapter
-        return NuvamaAdapter()
-    if vendor == "kite":
-        from app.brokers.kite import KiteAdapter
-        return KiteAdapter()
     # default / unknown → mock (safe, always available)
     from app.brokers.mock import MockAdapter
     return MockAdapter()
 
 
 def get_adapter(vendor: str) -> BrokerAdapter:
-    """Return the cached adapter for a vendor key ("fyers" | "nuvama" | "mock")."""
+    """Return the cached adapter for a vendor key ("fyers" | "mock")."""
     key = (vendor or "mock").lower()
     adapter = _ADAPTERS.get(key)
     if adapter is None:
@@ -56,44 +51,13 @@ def get_adapter(vendor: str) -> BrokerAdapter:
 def get_market_data_adapter(ref: Optional[InstrumentRef] = None) -> BrokerAdapter:
     """The adapter that serves market data for `ref`.
 
-    Resolves the RUNTIME active vendor (app.market_data.vendor_state), so a
-    Fyers ↔ Nuvama switch reroutes the adapter facade too. `ref` is accepted so
-    per-instrument/per-user resolution can be layered on later with no call-site
-    changes.
+    M2: global vendor from settings (ref is accepted now so callers already pass
+    it and the per-instrument/per-user resolution can be added later with no
+    call-site changes).
     """
-    from app.market_data.vendor_state import get_active_vendor
-    return get_adapter(get_active_vendor())
+    return get_adapter(settings.MARKET_DATA_VENDOR)
 
 
 def reset_adapters() -> None:
     """Drop the adapter cache (used by tests / after a config change)."""
     _ADAPTERS.clear()
-
-
-def reset_provider() -> None:
-    """Invalidate ALL cached broker state after a connection change (connect,
-    disconnect, revoke, credential change, or vendor switch).
-
-    Clears the adapter cache AND each live provider's data caches + any cached
-    authenticated SDK client, so the app can never keep serving prices — or using
-    a session — created before the change. Call this from every broker state
-    mutation; without it the UI can say "connected" while the scheduler keeps a
-    stale provider/client. Best-effort per provider (never raises)."""
-    reset_adapters()
-    try:
-        from app.ingestion.providers import fyers_provider
-        fyers_provider.reset_caches()
-    except Exception:
-        logger.debug("fyers reset_caches skipped", exc_info=True)
-    try:
-        from app.ingestion.providers import nuvama_provider
-        nuvama_provider.reset_client()
-        nuvama_provider.reset_caches()
-    except Exception:
-        logger.debug("nuvama reset skipped", exc_info=True)
-    try:
-        from app.ingestion.providers import kite_provider
-        kite_provider.reset_client()
-        kite_provider.reset_caches()
-    except Exception:
-        logger.debug("kite reset skipped", exc_info=True)

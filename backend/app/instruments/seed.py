@@ -48,32 +48,7 @@ DEFAULT_INSTRUMENTS: list[dict[str, Any]] = [
                 "spot": "NSE:NIFTY50-INDEX",
                 "option": "NSE:NIFTY50-INDEX",
                 "futures_template": "NSE:NIFTY{yy}{mon}FUT",
-            },
-            # Nuvama (Edelweiss) API Connect. Instruments are keyed by exchange
-            # TOKEN + exchange; the quote/streaming symbol is "{token}_{exchange}"
-            # (index tokens are NEGATIVE). Tokens verified against the Nuvama
-            # contract master (instruments.zip). Option strikes + the current
-            # futures are resolved from that master at runtime by
-            # (options_underlying, options_exchange) — see nuvama_provider.
-            "nuvama": {
-                "exchange": "NSE",
-                "token": "-29",                # Nifty 50 index (INDEX/NSE)
-                "symbol": "Nifty 50",
-                "options_underlying": "NIFTY",
-                "options_exchange": "NFO",
-                "futures_exchange": "NFO",
-            },
-            # Zerodha Kite Connect. Quote symbol = "{exchange}:{tradingsymbol}".
-            # Option strikes + futures are resolved from Kite's daily instrument
-            # dump by (options_underlying "name", options_exchange). See
-            # kite_provider.
-            "kite": {
-                "exchange": "NSE",
-                "tradingsymbol": "NIFTY 50",
-                "options_underlying": "NIFTY",
-                "options_exchange": "NFO",
-                "futures_exchange": "NFO",
-            },
+            }
         },
         "snapshot_enabled": True,
         "status": "ACTIVE",
@@ -97,22 +72,7 @@ DEFAULT_INSTRUMENTS: list[dict[str, Any]] = [
                 "spot": "BSE:SENSEX-INDEX",
                 "option": "BSE:SENSEX-INDEX",
                 "futures_template": "BSE:SENSEX{yy}{mon}FUT",
-            },
-            "nuvama": {
-                "exchange": "BSE",
-                "token": "-101",               # Sensex index (INDEX/BSE)
-                "symbol": "SENSEX",
-                "options_underlying": "SENSEX",
-                "options_exchange": "BFO",
-                "futures_exchange": "BFO",
-            },
-            "kite": {
-                "exchange": "BSE",
-                "tradingsymbol": "SENSEX",
-                "options_underlying": "SENSEX",
-                "options_exchange": "BFO",
-                "futures_exchange": "BFO",
-            },
+            }
         },
         "snapshot_enabled": True,
         "status": "ACTIVE",
@@ -136,22 +96,7 @@ DEFAULT_INSTRUMENTS: list[dict[str, Any]] = [
                 "spot": "NSE:NIFTYBANK-INDEX",
                 "option": "NSE:NIFTYBANK-INDEX",
                 "futures_template": "NSE:BANKNIFTY{yy}{mon}FUT",
-            },
-            "nuvama": {
-                "exchange": "NSE",
-                "token": "-21",                # Nifty Bank index (INDEX/NSE)
-                "symbol": "Nifty Bank",
-                "options_underlying": "BANKNIFTY",
-                "options_exchange": "NFO",
-                "futures_exchange": "NFO",
-            },
-            "kite": {
-                "exchange": "NSE",
-                "tradingsymbol": "NIFTY BANK",
-                "options_underlying": "BANKNIFTY",
-                "options_exchange": "NFO",
-                "futures_exchange": "NFO",
-            },
+            }
         },
         "snapshot_enabled": True,
         "status": "ACTIVE",

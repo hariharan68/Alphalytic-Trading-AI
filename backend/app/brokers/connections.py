@@ -121,90 +121,13 @@ async def get_broker_token(
 async def revoke_broker_token(
     db: AsyncSession, broker: str, *, user_id: Optional[int] = None
 ) -> None:
-    """Mark a connection revoked and wipe its ciphertext. Caller commits.
-    Also clears the active-data-source flag — a revoked broker can't be the
-    source."""
+    """Mark a connection revoked and wipe its ciphertext. Caller commits."""
     row = await _find(db, broker, user_id)
     if row is not None:
         row.access_token_enc = None
         row.refresh_token_enc = None
         row.status = "REVOKED"
-        row.meta = {**(row.meta or {}), "is_active_source": False}
         await db.flush()
-
-
-async def deactivate_broker(
-    db: AsyncSession, broker: str, *, user_id: Optional[int] = None
-) -> None:
-    """Stop a broker from being the data source WITHOUT discarding its token.
-
-    Deactivate ≠ revoke: the encrypted token stays put and `status` remains
-    ACTIVE, so re-selecting this broker as the source later needs no re-login
-    (until the token naturally expires). Only the `is_active_source` flag drops.
-    Caller commits."""
-    row = await _find(db, broker, user_id)
-    if row is not None:
-        row.meta = {**(row.meta or {}), "is_active_source": False}
-        await db.flush()
-
-
-# ─────────────────────────────────────────────────────────────
-# Active data-source pointer (which vendor serves market data)
-# ─────────────────────────────────────────────────────────────
-#
-# The active vendor is derived from broker_connections: exactly one row may
-# carry meta.is_active_source == True. "mock" has no connection row, so when no
-# row is flagged the app falls back to the settings bootstrap default. This
-# reuses the durable, encrypted broker store instead of a separate settings
-# table — no extra migration.
-
-async def set_active_source(
-    db: AsyncSession, vendor: str, *, user_id: Optional[int] = None
-) -> None:
-    """Make `vendor` the sole active data source. Sets meta.is_active_source on
-    the target broker's row and clears it on every other row. For "mock" (no
-    connection row) this simply clears the flag everywhere. Caller commits."""
-    stmt = select(BrokerConnection).where(
-        BrokerConnection.user_id == user_id if user_id is not None
-        else BrokerConnection.user_id.is_(None)
-    )
-    rows = (await db.execute(stmt)).scalars().all()
-    target = (vendor or "").strip().lower()
-    for row in rows:
-        flag = (row.broker == target)
-        if bool((row.meta or {}).get("is_active_source")) != flag:
-            row.meta = {**(row.meta or {}), "is_active_source": flag}
-    await db.flush()
-
-
-async def get_active_source(
-    db: AsyncSession, *, user_id: Optional[int] = None
-) -> Optional[str]:
-    """The broker currently flagged as the active data source, or None.
-
-    Only a still-ACTIVE (token-bearing) row counts — a revoked broker can't
-    serve, so its stale flag is ignored and the caller falls back to mock."""
-    stmt = select(BrokerConnection).where(
-        BrokerConnection.user_id == user_id if user_id is not None
-        else BrokerConnection.user_id.is_(None)
-    )
-    rows = (await db.execute(stmt)).scalars().all()
-    for row in rows:
-        if (row.meta or {}).get("is_active_source") and row.status == "ACTIVE":
-            return row.broker
-    return None
-
-
-async def list_broker_connections(
-    db: AsyncSession, *, user_id: Optional[int] = None
-) -> list[BrokerConnection]:
-    """All connection rows for the (global) user, newest first — for the
-    data-source status endpoint."""
-    stmt = select(BrokerConnection).where(
-        BrokerConnection.user_id == user_id if user_id is not None
-        else BrokerConnection.user_id.is_(None)
-    ).order_by(BrokerConnection.updated_at.desc())
-    return list((await db.execute(stmt)).scalars().all())
 
 
 # ─────────────────────────────────────────────────────────────
@@ -225,64 +148,3 @@ async def load_fyers_token_into_store(db: AsyncSession) -> bool:
         logger.info("Fyers token loaded from broker_connections into token_store")
         return True
     return False
-
-
-async def load_nuvama_token_into_store(db: AsyncSession) -> bool:
-    """On startup: hydrate the in-memory Nuvama session store from the durable
-    DB token (the persisted `request_id` + any session token in meta). The
-    provider rebuilds its live SDK client from these. Returns True if loaded."""
-    row = await _find(db, "nuvama", None)
-    if row is None or row.status != "ACTIVE":
-        return False
-    request_id = decrypt(row.access_token_enc)
-    if not request_id:
-        return False
-    from app.core import nuvama_token_store
-    nuvama_token_store.set_in_memory(
-        request_id=request_id,
-        session_token=(row.meta or {}).get("session_token"),
-    )
-    logger.info("Nuvama session loaded from broker_connections into nuvama_token_store")
-    return True
-
-
-async def activate_broker(db: AsyncSession, vendor: str, *, user_id: Optional[int] = None) -> str:
-    """Make `vendor` the live data source and reroute everything to it.
-
-    This is the single "switch" primitive: it flags `vendor` as the active
-    source in the DB (which implicitly DEACTIVATES every other broker's source
-    flag while KEEPING their tokens — so switching back needs no re-login) and
-    updates the in-memory vendor_state the provider dispatcher reads. Revoking a
-    broker's token is a separate, explicit action (revoke_broker_token). Caller
-    commits. Returns the resolved active vendor.
-    """
-    from app.market_data import vendor_state
-
-    await set_active_source(db, vendor, user_id=user_id)
-    return vendor_state.set_active_vendor(vendor)
-
-
-async def load_kite_token_into_store(db: AsyncSession) -> bool:
-    """On startup: hydrate the in-memory Kite session from the durable DB token
-    (the encrypted access token). Returns True if loaded. The token may already
-    be expired (Kite expires ~06:00 IST) — the provider's live probe handles that."""
-    token = await get_broker_token(db, "kite", user_id=None)
-    if token:
-        from app.core import kite_token_store
-        kite_token_store.set_in_memory(token, source="broker_connections")
-        logger.info("Kite session loaded from broker_connections into kite_token_store")
-        return True
-    return False
-
-
-async def load_active_vendor_into_state(db: AsyncSession) -> str:
-    """On startup: hydrate the in-memory active-vendor holder from the durable
-    broker_connections flag. Falls back to the settings bootstrap default when
-    nothing is flagged. Returns the resolved vendor."""
-    from app.core.config import settings
-    from app.market_data import vendor_state
-
-    vendor = await get_active_source(db, user_id=None)
-    resolved = vendor_state.set_active_vendor(vendor or settings.MARKET_DATA_VENDOR)
-    logger.info("Active market-data vendor hydrated: %s", resolved)
-    return resolved

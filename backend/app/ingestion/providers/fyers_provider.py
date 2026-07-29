@@ -42,15 +42,6 @@ _CHAIN_TTL = 95.0   # seconds — option chain is heavier / changes slower
 _last_spot_refresh = 0.0
 
 
-def reset_caches() -> None:
-    """Drop all cached quotes/last-good so a disconnect or broker switch can't
-    keep serving stale Fyers prices. Called by brokers.registry.reset_provider()."""
-    global _last_spot_refresh
-    _CACHE.clear()
-    _LAST_GOOD.clear()
-    _last_spot_refresh = 0.0
-
-
 def _cache_get(key, ttl):
     rec = _CACHE.get(key)
     if rec and (time.time() - rec[0]) < ttl:

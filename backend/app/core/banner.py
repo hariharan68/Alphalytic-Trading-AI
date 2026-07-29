@@ -45,8 +45,7 @@ def print_startup_banner(host: str | None = None, port: int | None = None) -> No
     context.append("ENV ", style="bold white")
     context.append(settings.APP_ENV, style="yellow")
     context.append("   ·   Vendor ", style="bold white")
-    from app.market_data.vendor_state import get_active_vendor
-    context.append(get_active_vendor(), style="yellow")
+    context.append(settings.MARKET_DATA_VENDOR, style="yellow")
     context.append("   ·   LLM ", style="bold white")
     context.append(settings.LLM_PROVIDER, style="yellow")
 

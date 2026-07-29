@@ -6,7 +6,10 @@ Reads from .env on startup.
 Updates .env when a new token is generated.
 Single user app — one token at a time.
 """
+import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 from app.core.config import settings
 
@@ -15,15 +18,7 @@ _store: dict = {
     "access_token": settings.FYERS_ACCESS_TOKEN or "",
     "generated_at": None,
     "is_valid":     False,
-    "source":       "env" if settings.FYERS_ACCESS_TOKEN else None,
 }
-
-
-def _preview(token: str) -> str | None:
-    """Masked token preview for status (first 6 … last 6), never the full token."""
-    if not token or len(token) < 14:
-        return "set" if token else None
-    return f"{token[:6]}…{token[-6:]}"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -42,15 +37,13 @@ def is_token_valid() -> bool:
 
 
 def get_token_info() -> dict:
-    """Returns token metadata for status endpoint (never the raw token)."""
+    """Returns token metadata for status endpoint."""
     return {
         "has_token":     is_token_valid(),
         "generated_at":  _store.get("generated_at"),
         "vendor":        "fyers",
         "client_id":     settings.FYERS_CLIENT_ID,
         "app_id":        settings.FYERS_APP_ID,
-        "token_source":  _store.get("source"),
-        "token_preview": _preview(_store.get("access_token", "")),
     }
 
 
@@ -58,7 +51,7 @@ def get_token_info() -> dict:
 # SET
 # ─────────────────────────────────────────────────────────────
 
-def set_in_memory(token: str, source: str = "broker_connections") -> None:
+def set_in_memory(token: str) -> None:
     """Set the in-memory token only — no .env write.
 
     Used when the durable source is the DB (broker_connections): on startup we
@@ -68,7 +61,6 @@ def set_in_memory(token: str, source: str = "broker_connections") -> None:
     _store["access_token"] = token
     _store["generated_at"] = datetime.now(timezone.utc).isoformat()
     _store["is_valid"]     = bool(token)
-    _store["source"]       = source if token else None
 
 
 def set_access_token(token: str) -> None:
@@ -83,7 +75,6 @@ def set_access_token(token: str) -> None:
     _store["access_token"] = token
     _store["generated_at"] = datetime.now(timezone.utc).isoformat()
     _store["is_valid"]     = True
-    _store["source"]       = "oauth"
 
     # Persist to .env (legacy fallback; DB is now the primary durable store)
     _write_token_to_env(token)
@@ -94,7 +85,6 @@ def clear_access_token() -> None:
     _store["access_token"] = ""
     _store["generated_at"] = None
     _store["is_valid"]     = False
-    _store["source"]       = None
     _write_token_to_env("")
 
 
@@ -104,13 +94,21 @@ def clear_access_token() -> None:
 
 def _write_token_to_env(token: str) -> None:
     """
-    Updates the FYERS_ACCESS_TOKEN line in .env via the atomic, comment-preserving
-    writer (app.core.env_file). Best-effort — a .env write must never break the
-    hot in-memory token path; the durable store is the encrypted DB row anyway.
+    Updates FYERS_ACCESS_TOKEN line in .env file.
+    If line doesn't exist, appends it.
     """
-    try:
-        from app.core import env_file
-        env_file.set_env_values({"FYERS_ACCESS_TOKEN": token})
-    except Exception:
-        # Never let a .env write failure propagate into the token flow.
-        pass
+    env_path = Path(__file__).parent.parent.parent / ".env"
+
+    if not env_path.exists():
+        return
+
+    content = env_path.read_text(encoding="utf-8")
+    pattern = r"^FYERS_ACCESS_TOKEN=.*$"
+    new_line = f"FYERS_ACCESS_TOKEN={token}"
+
+    if re.search(pattern, content, flags=re.MULTILINE):
+        content = re.sub(pattern, new_line, content, flags=re.MULTILINE)
+    else:
+        content = content.rstrip() + f"\n{new_line}\n"
+
+    env_path.write_text(content, encoding="utf-8")

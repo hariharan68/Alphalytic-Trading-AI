@@ -17,7 +17,6 @@ import { OptionsLabPage } from './pages/OptionsLabPage'
 import { FutureLabPage } from './pages/FutureLabPage'
 import { AnalysePage } from './pages/AnalysePage'
 import { CopilotPage } from './pages/CopilotPage'
-import { StrategyBuilderPage } from './pages/StrategyBuilderPage'
 import { AdvancedDashboardPage } from './pages/AdvancedDashboardPage'
 import { AccountSettingsPage } from './components/settings/AccountSettingsPage'
 
@@ -97,7 +96,6 @@ export default function App() {
             <Route path="/institutional" element={<InstitutionalPage />} />
             <Route path="/all-in-1" element={<AllInOnePage />} />
             <Route path="/option-chain" element={<OptionChainPage />} />
-            <Route path="/strategy-builder" element={<StrategyBuilderPage />} />
             <Route path="/options-lab" element={<OptionsLabPage />} />
             <Route path="/future-lab" element={<FutureLabPage />} />
             <Route path="/analyse" element={<AnalysePage />} />

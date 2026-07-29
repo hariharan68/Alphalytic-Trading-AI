@@ -66,9 +66,8 @@ async def _snapshot_index() -> None:
             try:
                 s = get_spot(iid)
                 ltp = float(s.get("last_price") or 0)
-                # Don't pollute history with fallback/empty quotes (mock, or the
-                # Kite "unavailable" no-data sentinel).
-                if ltp <= 0 or s.get("source") in ("mock_fallback", "unavailable"):
+                # Don't pollute history with fallback/empty quotes.
+                if ltp <= 0 or s.get("source") == "mock_fallback":
                     continue
                 db.add(IndexLiveData(
                     instrument_id=iid,

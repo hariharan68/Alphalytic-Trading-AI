@@ -36,9 +36,6 @@ from app.api.v1.routers.institutional import router as institutional_router
 from app.api.v1.routers.sentiment    import router as sentiment_router
 from app.api.v1.routers.copilot      import router as copilot_router
 from app.api.v1.routers.fyers_auth import router as fyers_auth_router
-from app.api.v1.routers.nuvama_auth import router as nuvama_auth_router
-from app.api.v1.routers.kite_auth import router as kite_auth_router
-from app.api.v1.routers.market_source import router as market_source_router
 from app.websocket.router      import router as ws_router
 
 # ── Logger ────────────────────────────────────────────────────
@@ -95,26 +92,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"  Instrument snapshot hydration skipped: {e}")
 
-    # Hydrate broker sessions + the active data-source vendor from the durable
-    # encrypted DB store (broker_connections). This restores which broker the
-    # user last switched to (Fyers/Nuvama/mock) and its token, so a restart
-    # resumes the same live data source without re-login. Falls back to the .env
-    # values already in the token stores / the settings vendor default.
+    # Hydrate the in-memory Fyers token from the durable encrypted DB store
+    # (broker_connections). Falls back to the .env value already in token_store.
     try:
         from app.db.session import AsyncSessionLocal
-        from app.brokers.connections import (
-            load_active_vendor_into_state,
-            load_fyers_token_into_store,
-            load_kite_token_into_store,
-            load_nuvama_token_into_store,
-        )
+        from app.brokers.connections import load_fyers_token_into_store
         async with AsyncSessionLocal() as _db:
             await load_fyers_token_into_store(_db)
-            await load_nuvama_token_into_store(_db)
-            await load_kite_token_into_store(_db)
-            await load_active_vendor_into_state(_db)
     except Exception as e:
-        logger.warning(f"  Broker/session hydration skipped: {e}")
+        logger.warning(f"  Fyers token hydration skipped: {e}")
 
     # Background ingestion + signal scoring (real ATR/ADX history + accuracy)
     try:
@@ -248,21 +234,17 @@ def create_app() -> FastAPI:
     app.include_router(institutional_router, prefix=PREFIX)
     app.include_router(sentiment_router,     prefix=PREFIX)
     app.include_router(copilot_router,       prefix=PREFIX)
-    app.include_router(fyers_auth_router,    prefix=PREFIX)
-    app.include_router(nuvama_auth_router,   prefix=PREFIX)  # Nuvama OAuth/session
-    app.include_router(kite_auth_router,     prefix=PREFIX)  # Zerodha Kite OAuth
-    app.include_router(market_source_router, prefix=PREFIX)  # active-vendor switch
+    app.include_router(fyers_auth_router,    prefix=PREFIX)  # ← ADD HERE
     app.include_router(ws_router,            prefix=PREFIX)  # WSS /api/v1/ws
 
     # ── Health check ──────────────────────────────────────────
     @app.get("/health", tags=["health"])
     async def health():
-        from app.market_data.vendor_state import get_active_vendor
         return {
             "status":  "ok",
             "app":     settings.APP_NAME,
             "env":     settings.APP_ENV,
-            "vendor":  get_active_vendor(),
+            "vendor":  settings.MARKET_DATA_VENDOR,
             "llm":     settings.LLM_PROVIDER,
         }
 
