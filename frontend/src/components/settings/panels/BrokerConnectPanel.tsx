@@ -1,25 +1,8 @@
 import { cn } from '../../../lib/format'
 import { useFyersConnect } from '../../../lib/useFyersConnect'
 
-interface StaticBroker {
-  id: string
-  name: string
-  logo: string
-}
-
-/** Non-Fyers brokers are display-only stubs until their OAuth flows exist. */
-const OTHER_BROKERS: StaticBroker[] = [
-  { id: 'zerodha', name: 'Zerodha Kite', logo: '🅚' },
-  { id: 'upstox', name: 'Upstox', logo: '🆄' },
-]
-
 export function BrokerConnectPanel() {
   const fyers = useFyersConnect()
-
-  const handleConnectStub = (broker: StaticBroker) => {
-    // Real OAuth flow to be implemented separately.
-    console.info(`Connect broker requested: ${broker.id}`)
-  }
 
   return (
     <div className="stk-card">
@@ -62,25 +45,6 @@ export function BrokerConnectPanel() {
           }
         />
 
-        {/* Static brokers — not connected */}
-        {OTHER_BROKERS.map((b) => (
-          <BrokerRow
-            key={b.id}
-            logo={b.logo}
-            name={b.name}
-            connected={false}
-            statusText="Not connected"
-            action={
-              <button
-                type="button"
-                className="stk-btn stk-btn--primary"
-                onClick={() => handleConnectStub(b)}
-              >
-                Connect
-              </button>
-            }
-          />
-        ))}
       </div>
     </div>
   )
