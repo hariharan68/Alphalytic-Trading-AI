@@ -16,25 +16,6 @@ Case-insensitive. Extra variables in `.env` are silently ignored.
 | `DEBUG` | `False` | No | No | Enables verbose app logging |
 | `SQL_ECHO` | `False` | No | No | Logs every SQL statement. Decoupled from `DEBUG` so app debug logs don't drown in raw SQL |
 
-> **Migrations & `APP_ENV`.** In `development` the app runs `alembic upgrade head`
-> on startup for convenience. In `production` it does **not** — migrations are a
-> deliberate deploy step (the Docker entrypoint runs them when `RUN_MIGRATIONS=true`,
-> or run them as a one-off job). See `developementdocs/DEPLOYMENT.md`.
-
----
-
-## Logging / Observability
-
-| Variable | Default | Required | Sensitive | Purpose |
-|---|---|---|---|---|
-| `LOG_LEVEL` | `INFO` | No | No | `DEBUG`/`INFO`/`WARNING`/`ERROR` (ignored when `DEBUG=true`, which forces DEBUG) |
-| `LOG_JSON` | `False` | No | No | `true` → one JSON object per log line (for Loki/ELK); `false` → human text |
-
-Every log line is stamped with `req=<request-id> user=<user-id>` via the
-`RequestContextMiddleware` + contextvars (`core/logging.py`, `core/log_context.py`).
-Health/metrics endpoints need no env: `GET /health` (liveness), `/health/ready`
-(DB+Redis), `/health/detailed` & `/metrics` (platform-admin only).
-
 ---
 
 ## Auth / JWT
@@ -50,49 +31,6 @@ Health/metrics endpoints need no env: `GET /health` (liveness), `/health/ready`
 ```bash
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
-
----
-
-## Platform Administration
-
-| Variable | Default | Required | Sensitive | Purpose |
-|---|---|---|---|---|
-| `PLATFORM_ADMIN_USER_IDS` | `""` | No | No | CSV of user ids allowed to switch/revoke the **shared** market-data source and change broker credentials. Empty = those endpoints are **locked for everyone** (secure default). |
-
-The active market-data source is a shared platform feed every tenant reads, so
-changing it is a platform operation — gated to these ids (see
-`require_platform_admin`). The single operator should set their own user id, e.g.
-`PLATFORM_ADMIN_USER_IDS=1`.
-
----
-
-## Auth Lifecycle (email verification / password reset)
-
-| Variable | Default | Required | Sensitive | Purpose |
-|---|---|---|---|---|
-| `APP_BASE_URL` | `http://localhost:5173` | No | No | Public **frontend** URL used to build emailed links (`/verify-email?token=…`, `/reset-password?token=…`). No trailing slash. |
-| `EMAIL_VERIFICATION_REQUIRED` | `False` | No | No | When `true`, unverified users cannot log in. Keep `false` until email delivery is proven. |
-| `EMAIL_VERIFY_TTL_HOURS` | `24` | No | No | Verification link lifetime |
-| `PASSWORD_RESET_TTL_MINUTES` | `60` | No | No | Reset link lifetime |
-
-Endpoints: `POST /auth/verify-email`, `/auth/verify-email/resend`,
-`/auth/forgot-password`, `/auth/reset-password`. New sign-ups start unverified;
-existing users were backfilled verified. In development **without SMTP**, the API
-returns the link as `dev_link` so the flow is testable without a mailer (never in
-production).
-
----
-
-## Email (SMTP)
-
-| Variable | Default | Required | Sensitive | Purpose |
-|---|---|---|---|---|
-| `SMTP_HOST` | `""` | No | No | Empty (dev) = emails aren't sent, the link is logged. Set to deliver mail. |
-| `SMTP_PORT` | `587` | No | No | SMTP port |
-| `SMTP_USER` | `""` | No | No | SMTP username (if the server requires auth) |
-| `SMTP_PASSWORD` | `""` | No | **Yes** | SMTP password |
-| `SMTP_FROM` | `Strikfin <no-reply@strikfin.local>` | No | No | From header |
-| `SMTP_STARTTLS` | `True` | No | No | Use STARTTLS |
 
 ---
 
@@ -121,20 +59,9 @@ Authentication uses a standard Postgres role + password (no Windows/ODBC). The a
 
 | Variable | Default | Required | Sensitive | Purpose |
 |---|---|---|---|---|
-| `MARKET_DATA_VENDOR` | `mock` | No | No | **Bootstrap default only**: `mock` \| `fyers` \| `nuvama` \| `kite`. |
+| `MARKET_DATA_VENDOR` | `mock` | No | No | `mock` (synthetic data) or `fyers` (live Fyers API) |
 
-`mock` is safe for all development and testing. **The LIVE active vendor is
-runtime state** (`app/market_data/vendor_state.py`, persisted in
-`broker_connections`) and is switched without a restart via
-`POST /market-data/source` (platform-admin only) or Settings → Broker Connect.
-This env value only seeds the choice on first boot when nothing is stored yet.
-Switching between Fyers/Nuvama/Kite reroutes all live data at once.
-
-The DB is accessed via a standard Postgres role. **RLS defense-in-depth** is
-prepared (migration `c3f1a9b7e2d4` adds policies on the user-owned tables + a
-non-superuser `strikfin_app` role); it stays inert until you run the app under
-that role. To activate, set `DB_USER=strikfin_app` after granting it a login —
-see `developementdocs/RLS_DEPLOYMENT.md`.
+`mock` is safe for all development and testing. `fyers` requires valid Fyers credentials and a daily OAuth token refresh.
 
 ---
 
@@ -176,7 +103,7 @@ breaks a request (see [ARCHITECTURE.md](ARCHITECTURE.md#caching-layer-appcorecac
 
 When `LLM_PROVIDER=none`, the copilot uses the deterministic rule-based fallback (no external API calls, no cost).
 
-The OpenAI integration uses model `gpt-4o-mini`. The Anthropic integration uses model `claude-haiku-4-5-20251001`. Regardless of provider, the SEBI/AI disclosure is **appended server-side** to every answer (`_ensure_disclosure`) — never left to the model.
+The OpenAI integration uses model `gpt-4o-mini`. The Anthropic integration uses model `claude-sonnet-4-6`.
 
 ---
 
@@ -192,21 +119,7 @@ Only relevant when `MARKET_DATA_VENDOR=fyers`. All default to empty string.
 | `FYERS_REDIRECT_URI` | `http://127.0.0.1:8000/api/v1/auth/fyers/callback` | Fyers-only | No | OAuth callback URL — must match app settings on Fyers portal |
 | `FYERS_ACCESS_TOKEN` | `""` | Fyers-only | **Yes** | Today's access token — can be pasted manually or set via OAuth flow |
 
-**Fyers tokens expire daily.** The `FYERS_ACCESS_TOKEN` in `.env` is an optional fallback — the preferred method is the OAuth flow at `/api/v1/auth/fyers/login`. Broker credentials (app id/secret) can also be set from Settings → Broker Connect (platform-admin only), which writes `.env` atomically and updates live settings with no restart.
-
----
-
-## Nuvama & Zerodha Kite (additional switchable brokers)
-
-Runtime-switchable alongside Fyers. All default to empty; connect via Settings →
-Broker Connect. Tokens are stored encrypted in `broker_connections`.
-
-| Variable | Broker | Sensitive | Purpose |
-|---|---|---|---|
-| `NUVAMA_API_KEY` / `NUVAMA_API_SECRET` / `NUVAMA_CLIENT_ID` | Nuvama | Secret: yes | API Connect app credentials (SDK: `APIConnect`) |
-| `NUVAMA_REDIRECT_URI` | Nuvama | No | Must match the Nuvama app's Redirect URL |
-| `KITE_API_KEY` / `KITE_API_SECRET` / `KITE_CLIENT_ID` | Kite | Secret: yes | Kite Connect app credentials (SDK: `kiteconnect`) |
-| `KITE_REDIRECT_URI` | Kite | No | OAuth callback; access token expires ~06:00 IST → daily reconnect |
+**Fyers tokens expire daily.** The `FYERS_ACCESS_TOKEN` in `.env` is an optional fallback — the preferred method is the OAuth flow at `/api/v1/auth/fyers/login`.
 
 ---
 
@@ -214,7 +127,7 @@ Broker Connect. Tokens are stored encrypted in `broker_connections`.
 
 | Variable | Default | Required | Sensitive | Purpose |
 |---|---|---|---|---|
-| `BROKER_TOKEN_ENC_KEY` | `""` | No | **Yes** | Dedicated Fernet key that encrypts broker access/refresh tokens in `broker_connections`. Generate with `Fernet.generate_key()`. When empty, a key **derived from `SECRET_KEY`** is used (dev). **Set a dedicated key in production** so a `SECRET_KEY` leak doesn't also expose broker tokens. Uses `MultiFernet`, so adding a dedicated key is **non-breaking** — tokens encrypted under the derived key still decrypt. A production startup warning fires when it's unset. |
+| `BROKER_TOKEN_ENC_KEY` | `""` | No | **Yes** | Fernet key used to encrypt broker access/refresh tokens in the `broker_connections` table. Generate with `Fernet.generate_key()`. When empty, broker-connection token encryption is disabled (dev/single-user). |
 
 ---
 
@@ -223,7 +136,6 @@ Broker Connect. Tokens are stored encrypted in `broker_connections`.
 | Variable | Default | Required | Sensitive | Purpose |
 |---|---|---|---|---|
 | `ALLOWED_ORIGINS` | `http://localhost:5173` | No | No | Comma-separated list of allowed CORS origins |
-| `TRUST_PROXY_HEADERS` | `False` | No | No | When behind a trusted proxy/LB, read the real client IP from `X-Forwarded-For` (for rate limiting). Leave `false` otherwise so a client can't spoof its IP to dodge limits. |
 
 Example for multiple origins:
 ```ini

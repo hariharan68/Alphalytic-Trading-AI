@@ -126,33 +126,7 @@ Returns the current user's profile.
 
 Updates editable profile fields from the Settings page: `display_name`, `phone`, `state`, `auth_provider`. Body is a partial `UserUpdate`; omitted fields are unchanged.
 
-**Response `200`:** Updated `UserOut` (now includes `email_verified`).
-
----
-
-### `POST /auth/verify-email`
-
-**Auth required:** No
-
-Confirms an email address from the token in the verification link. Body: `{ "token": "..." }`. Returns the updated `UserOut` (`email_verified: true`), or `401` if the link is invalid/expired/used.
-
-### `POST /auth/verify-email/resend`
-
-**Auth required:** No · **Rate-limited**
-
-Re-sends the verification email. Body: `{ "email": "..." }`. Always returns `200` with a generic message (no account enumeration); only actually sends if the account exists and is unverified. In development without SMTP, the response includes a `dev_link`.
-
-### `POST /auth/forgot-password`
-
-**Auth required:** No · **Rate-limited**
-
-Starts a password reset. Body: `{ "email": "..." }`. Always `200` (no enumeration); sends a reset link only if the account exists. `dev_link` returned in dev without SMTP.
-
-### `POST /auth/reset-password`
-
-**Auth required:** No · **Rate-limited**
-
-Completes a reset. Body: `{ "token": "...", "new_password": "min8chars" }`. On success sets the new password, consumes the token, and **revokes all of the user's refresh tokens** (logs out every session). `204` on success; `401` if the link is invalid/expired; `422` if the password is too short.
+**Response `200`:** Updated `UserOut`.
 
 ---
 
@@ -792,55 +766,9 @@ Manually sets a Fyers access token without going through the OAuth flow. Useful 
 
 ### `GET /auth/fyers/debug/chain/{instrument_id}`
 
-**Auth required:** Yes
+**Auth required:** No
 
 Returns the raw Fyers option-chain API response for inspection. Development/debugging endpoint only.
-
-> **Platform-admin note (v0.9).** The mutating broker endpoints — `POST/DELETE /auth/fyers/credentials`, `POST /auth/fyers/exchange`, `POST/DELETE /auth/fyers/token`, and the Nuvama/Kite equivalents — now require a **platform admin** (`PLATFORM_ADMIN_USER_IDS`), because they change the shared market-data feed. Connecting/disconnecting is also written to the audit log. The public OAuth `callback`s are unchanged.
-
----
-
-## Market Data Source (`/market-data`)
-
-Controls which broker serves the **shared** live feed. All mutations are **platform-admin only**.
-
-### `GET /market-data/source`
-
-**Auth required:** Yes
-
-Returns the active vendor + per-broker connection state (`has_token`, `is_active_source`, `status`, `generated_at`).
-
-### `POST /market-data/source`
-
-**Auth required:** Platform admin
-
-Switches the active vendor. Body: `{ "vendor": "fyers"|"nuvama"|"kite"|"mock", "on_switch": "deactivate"|"revoke" }`. Deactivating keeps the previous broker's token (instant switch-back); revoking wipes it. Audited (`MARKET_SOURCE_SWITCH`).
-
-### `POST /market-data/brokers/{vendor}/deactivate` · `POST /market-data/brokers/{vendor}/revoke`
-
-**Auth required:** Platform admin
-
-Stop serving from a broker (keep token) / wipe its token. Falls back to mock if it was active. Audited.
-
----
-
-## Health & Metrics (root — no `/api/v1` prefix)
-
-### `GET /health`
-
-**Auth required:** No — liveness. Returns app name, env, active vendor, LLM provider.
-
-### `GET /health/ready`
-
-**Auth required:** No — readiness. Checks DB (`SELECT 1`) + Redis; returns `503` if the DB is down.
-
-### `GET /health/detailed`
-
-**Auth required:** Platform admin. Vendor, DB/Redis, ingestion status (`live`/`stale`/`disabled` + tick age), WebSocket connection/channel counts.
-
-### `GET /metrics`
-
-**Auth required:** Platform admin. Counters + gauges (`market_data_fallback_total`, `ws_active_connections`, `http_requests_total`, ingestion heartbeat, …).
 
 ---
 

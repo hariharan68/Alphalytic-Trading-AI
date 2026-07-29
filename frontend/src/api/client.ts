@@ -84,9 +84,9 @@ api.interceptors.response.use(
         useAuthStore.getState().clear()
         if (
           typeof window !== 'undefined' &&
-          window.location.pathname !== '/login'
+          window.location.pathname !== '/'
         ) {
-          window.location.assign('/login')
+          window.location.assign('/')
         }
         return Promise.reject(refreshError)
       }
@@ -100,18 +100,13 @@ api.interceptors.response.use(
 export function getErrorMessage(error: unknown, fallback = 'Something went wrong'): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as
-      | { detail?: unknown; message?: unknown; error?: { message?: unknown } }
+      | { detail?: unknown; message?: unknown }
       | undefined
-    const detail = data?.detail ?? data?.error ?? data?.message
+    const detail = data?.detail ?? data?.message
     if (typeof detail === 'string') return detail
     if (Array.isArray(detail) && detail.length > 0) {
       const first = detail[0] as { msg?: string }
       if (first?.msg) return first.msg
-    }
-    // Domain errors serialise as {detail|error: {code, message}} — unwrap it.
-    if (detail && typeof detail === 'object') {
-      const msg = (detail as { message?: unknown }).message
-      if (typeof msg === 'string') return msg
     }
     if (error.code === 'ERR_NETWORK') return 'Cannot reach the server. Is the backend running?'
     if (error.message) return error.message

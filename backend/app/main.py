@@ -39,14 +39,17 @@ from app.api.v1.routers.fyers_auth import router as fyers_auth_router
 from app.api.v1.routers.nuvama_auth import router as nuvama_auth_router
 from app.api.v1.routers.kite_auth import router as kite_auth_router
 from app.api.v1.routers.market_source import router as market_source_router
-from app.api.v1.routers.health       import router as health_router
 from app.websocket.router      import router as ws_router
 
 # ── Logger ────────────────────────────────────────────────────
-# Structured logging: every line is stamped with request id + acting user id
-# (via contextvars set by RequestContextMiddleware). See core/logging.py.
-from app.core.logging import configure_logging
-configure_logging()
+logging.basicConfig(
+    level=logging.DEBUG if settings.DEBUG else logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+)
+# Keep the console clean: silence chatty third-party loggers regardless of DEBUG.
+# (SQL echo is controlled separately via settings.SQL_ECHO.)
+for _noisy in ("urllib3", "httpx", "httpcore", "sqlalchemy.engine"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -61,15 +64,6 @@ async def lifespan(app: FastAPI):
     Shutdown: dispose DB engine cleanly.
     """
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} ...")
-
-    # Security posture: in production, broker tokens should be encrypted with a
-    # dedicated key so a SECRET_KEY leak (JWT signing) doesn't also expose them.
-    if settings.APP_ENV == "production" and not settings.BROKER_TOKEN_ENC_KEY.strip():
-        logger.warning(
-            "SECURITY: BROKER_TOKEN_ENC_KEY is unset in production — broker tokens "
-            "are protected by a key derived from SECRET_KEY. Set a dedicated key so "
-            "a SECRET_KEY leak does not also compromise stored broker tokens."
-        )
 
     # Schema is Alembic-managed (single source of truth). In development we run
     # `alembic upgrade head` at startup for convenience so a fresh checkout is
@@ -210,13 +204,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # ── Request context / access logging ──────────────────────
-    # Added before CORS so it wraps the outermost layer (last-added middleware
-    # runs first), tagging every request — including CORS preflights — with a
-    # request id + user id and emitting one access-log line.
-    from app.core.middleware import RequestContextMiddleware
-    app.add_middleware(RequestContextMiddleware)
-
     # ── CORS ──────────────────────────────────────────────────
     app.add_middleware(
         CORSMiddleware,
@@ -267,8 +254,17 @@ def create_app() -> FastAPI:
     app.include_router(market_source_router, prefix=PREFIX)  # active-vendor switch
     app.include_router(ws_router,            prefix=PREFIX)  # WSS /api/v1/ws
 
-    # ── Health + metrics (root, no /api/v1 prefix) ────────────
-    app.include_router(health_router)
+    # ── Health check ──────────────────────────────────────────
+    @app.get("/health", tags=["health"])
+    async def health():
+        from app.market_data.vendor_state import get_active_vendor
+        return {
+            "status":  "ok",
+            "app":     settings.APP_NAME,
+            "env":     settings.APP_ENV,
+            "vendor":  get_active_vendor(),
+            "llm":     settings.LLM_PROVIDER,
+        }
 
     @app.get("/", tags=["health"])
     async def root():

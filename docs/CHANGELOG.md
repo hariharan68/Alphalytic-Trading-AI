@@ -5,21 +5,6 @@ Each entry lists the date, a one-line summary, and the primary files changed.
 
 ---
 
-## v0.9 — Production-readiness & multi-tenant hardening, 5 phases (2026-07-25)
-
-Full production-readiness audit followed by a 5-phase remediation. All findings addressed; quant/analytics math untouched.
-
-- **Phase 1 — Tenant safety.** Platform-admin gate (`PLATFORM_ADMIN_USER_IDS` + `require_platform_admin`): the shared market-data source and broker-credential endpoints (`market_source.py`, `fyers/nuvama/kite_auth`) are now admin-only (were any-authenticated-user); `GET /market-data/source` now requires auth. Reversible RLS migration `c3f1a9b7e2d4` — policies on `broker_connections`/`refresh_tokens`/`user_preferences`/`audit_logs` keyed on `app.user_id`, + non-superuser `strikfin_app` role (inert until `DB_USER` switched — `developementdocs/RLS_DEPLOYMENT.md`). Decision: market data stays a **shared platform feed**; per-user broker tokens deferred.
-- **Phase 2 — Auth lifecycle.** Email verification + password reset (`email_tokens` table, `users.email_verified`, migration `d4e2b8c1f6a7`; endpoints `/auth/verify-email[/resend]`, `/auth/forgot-password`, `/auth/reset-password`; reset revokes all sessions). Email transport `services/email_service.py` (SMTP, else logs / `dev_link`). Rate limiter rewritten: Redis fixed-window + in-process fallback + proxy-aware client IP (`TRUST_PROXY_HEADERS`). Frontend: `pages/auth/AuthFlow.tsx` + routes + "Forgot password?" wired.
-- **Phase 3 — Compliance.** SEBI disclaimer on **every** analytics page (global `AppLayout` bar); AI disclosure **forced server-side** (`copilot._ensure_disclosure`, all paths); broker/credential/source changes now audited (`services/audit_service.py`); broker-token encryption split from `SECRET_KEY` via **MultiFernet** (non-breaking); stale copilot model id fixed → `claude-haiku-4-5-20251001`.
-- **Phase 4 — Observability.** Structured logs stamped `req=<id> user=<id>` (`core/logging.py`, `log_context.py`, `middleware.py`); metrics registry (`core/metrics.py`) — `market_data_fallback_total`, WS connection gauges/counters, ingest heartbeat; health endpoints `/health/ready`, `/health/detailed`, `/metrics`.
-- **Phase 5 — Deployment/DR.** `backend/Dockerfile` + `frontend/Dockerfile` (nginx) + `docker-compose.yml` (postgres+redis+backend+frontend); migrations decoupled from app boot (entrypoint `RUN_MIGRATIONS`); GitHub Actions CI (pytest + `alembic upgrade head` on real Postgres + frontend build/vitest); runbooks in `developementdocs/` (DEPLOYMENT, BACKUP_DR, BROKER_REAUTH_RUNBOOK).
-- **Phase 6 (design only)** — real-time Fyers tick streaming to replace REST polling: `developementdocs/REALTIME_STREAMING_ARCHITECTURE.md`.
-
-**Tests:** 68 backend pytest (16 new across `test_platform_admin`, `test_rate_limit`, `test_auth_lifecycle`, `test_copilot_disclosure`, `test_observability`) + 54 frontend vitest; `tsc -b` clean. New settings documented in `ENVIRONMENT_VARIABLES.md`.
-
----
-
 ## v0.8 — Gamma Exposure fixes: scaling, walls, gamma-flip, theme visibility (2026-07-17)
 
 Corrected the Options Lab **Gamma Exposure (GEX)** tool to match reference dashboards (StockMojo) and fixed dark/light theme visibility bugs.

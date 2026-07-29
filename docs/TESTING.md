@@ -8,11 +8,9 @@
 | `pytest-asyncio` | 0.24.0 | Async test support |
 | `vitest` | 3 | Frontend test runner (jsdom) |
 
-Backend tests live in `backend/tests/unit/` (`services/`, `engines/`, and `core/`). Frontend tests live beside the code in `frontend/src/**/__tests__/`. The v0.9 hardening added suites across auth, rate limiting, platform-admin, copilot disclosure, and observability — **68 backend + 54 frontend** currently pass.
+Backend tests live in `backend/tests/`; the populated suite is `tests/unit/services/` (GEX payload). Frontend tests live beside the code in `frontend/src/**/__tests__/`.
 
 > `backend/pyproject.toml` sets `[tool.pytest.ini_options] pythonpath = ["."]` so `app.*` imports resolve when running `uv run pytest` from `backend/`.
-
-> **CI runs the tests automatically.** `.github/workflows/ci.yml` runs backend `pytest` + `alembic upgrade head` against a real Postgres service, and frontend `npm run build` (tsc + vite) + `vitest`, on every push/PR.
 
 ---
 
@@ -64,16 +62,6 @@ bisection; verified recomputed net GEX ≈ 0 at the flip), and `yearsToExpiry` /
 Payload-shape tests for `options_lab_service.get_gex_series` (aligned call/put OI +
 IV arrays per strike, spot/`expiry_ts`/`risk_free`/`lot_size` present, `None`
 pass-through for missing IV).
-
-### Backend — v0.9 hardening suites
-
-- `tests/unit/core/test_platform_admin.py` — `require_platform_admin` gate + `PLATFORM_ADMIN_USER_IDS` parsing.
-- `tests/unit/core/test_rate_limit.py` — in-process limiter window + proxy-aware client IP + 429.
-- `tests/unit/core/test_observability.py` — metrics counters/gauges + log-context filter.
-- `tests/unit/services/test_auth_lifecycle.py` — verify/reset link building, dev-link gate, email no-op without SMTP.
-- `tests/unit/services/test_copilot_disclosure.py` — the SEBI/AI disclosure is always appended, never duplicated.
-
-Plus the pre-existing broker/vendor suites (`test_vendor_switch`, `test_fyers_credentials`, `test_kite_provider`, `test_pcr_series`, `test_expiry_rules`, `test_lot_freeze`).
 
 ---
 

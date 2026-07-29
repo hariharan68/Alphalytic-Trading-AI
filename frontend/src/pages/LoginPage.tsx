@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
-import { ArrowLeft, BarChart3, Brain, Landmark, Zap, Check, AtSign, Lock, Eye, EyeOff } from 'lucide-react'
+import { BarChart3, Brain, Landmark, Zap, Check, AtSign, Lock, Eye, EyeOff } from 'lucide-react'
 import { getMe, login, register } from '../api/endpoints'
 import { applyServerPreferences } from '../lib/session'
 import { useAuthStore, REFRESH_TOKEN_KEY } from '../stores/authStore'
@@ -115,12 +115,12 @@ export function LoginPage() {
           }}
         />
 
-        <Link to="/" className="relative flex w-fit items-center gap-2.5 transition-opacity hover:opacity-85">
+        <div className="relative flex items-center gap-2.5">
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 shadow-lg ring-1 ring-white/30">
             <Zap size={22} fill="currentColor" />
           </span>
           <span className="text-lg font-bold tracking-tight">Strikfin</span>
-        </Link>
+        </div>
 
         <div className="relative">
           <h1 className="text-4xl font-bold leading-tight tracking-tight">
@@ -165,18 +165,10 @@ export function LoginPage() {
         <div className="relative w-full max-w-md">
 
           {/* Mobile logo */}
-          <Link to="/" className="mb-6 flex w-fit items-center gap-2 lg:hidden">
+          <div className="mb-6 flex items-center gap-2 lg:hidden">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#e2562a] text-white"><Zap size={17} fill="currentColor" /></span>
             <span className="font-bold text-white">Strikfin</span>
-          </Link>
-
-          {/* Back to the marketing site */}
-          <Link
-            to="/"
-            className="mb-6 hidden w-fit items-center gap-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-slate-300 lg:flex"
-          >
-            <ArrowLeft size={14} /> Back to home
-          </Link>
+          </div>
 
           {justRegistered ? (
             /* ── Success screen ── */
@@ -184,8 +176,7 @@ export function LoginPage() {
               <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400"><Check size={36} strokeWidth={2.5} /></div>
               <h3 className="text-xl font-bold text-emerald-300">Account created!</h3>
               <p className="mt-2 text-sm text-emerald-200/80">
-                Your account is ready. We've sent a verification link to your email —
-                confirm it when you can, then sign in with your email and password.
+                Your account is ready. Please sign in with your registered email and password.
               </p>
               <p className="mt-4 text-sm font-medium text-slate-600">
                 Redirecting in{' '}
@@ -239,7 +230,7 @@ export function LoginPage() {
                   </label>
                   <button
                     type="button"
-                    onClick={() => navigate('/forgot-password')}
+                    onClick={() => toast.toast('Development in Progress')}
                     className="text-sm font-medium text-[#f0763f] hover:text-[#e2562a]"
                   >
                     Forgot password?

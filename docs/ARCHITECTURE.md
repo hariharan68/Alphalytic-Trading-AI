@@ -70,14 +70,14 @@
 
 - Retrieves raw market data from an external source or generates mock data.
 - Returns plain `dict` or `list[dict]` — no Pydantic, no SQLAlchemy.
-- Selected at **runtime** by `app/market_data/vendor_state.get_active_vendor()` (mock / fyers / nuvama / kite), switchable without restart — not the import-time `settings.MARKET_DATA_VENDOR` (that is only the bootstrap default).
+- Selected at import time by `settings.MARKET_DATA_VENDOR`.
 - **Must not** contain business logic or computation.
 
 ### DB Models (`app/db/models.py`)
 
 - SQLAlchemy ORM table definitions only.
 - All market tables are **append-only** — no UPDATE statements.
-- The auth/config tables (`users`, `refresh_tokens`, `email_tokens`, `user_preferences`, `broker_connections`, `audit_logs`) and the multi-tenant plane (`organizations`, `memberships`, `roles`, `permissions`, `role_permissions`, `api_keys`, `plans`, `subscriptions`) are mutable.
+- The auth/config tables (`users`, `refresh_tokens`, `user_preferences`, `broker_connections`) and the multi-tenant plane (`organizations`, `memberships`, `roles`, `permissions`, `role_permissions`, `api_keys`, `plans`, `subscriptions`) are mutable.
 - **Must not** contain domain logic.
 
 > **Datetimes are naive UTC by design** — columns are `TIMESTAMP` (not `TIMESTAMPTZ`). Attach `timezone.utc` on read, strip on compare. IST is a fixed `timezone(timedelta(hours=5, minutes=30))`, never `ZoneInfo` (no IANA tzdata on the Windows dev box).
@@ -93,24 +93,12 @@
 
 ## Provider Abstraction
 
-The `app/ingestion/providers/__init__.py` module is the single dispatch point for all market-data access. Every function in it checks the **runtime** active vendor (`vendor_state.get_active_vendor()`) and lazily imports the correct provider:
+The `app/ingestion/providers/__init__.py` module is the single dispatch point for all market-data access. Every function in it checks `settings.MARKET_DATA_VENDOR` and lazily imports the correct provider:
 
+```python
+# Switching from mock to live is one env-var change:
+MARKET_DATA_VENDOR=fyers   # or "mock"
 ```
-# Switching brokers is a runtime action (no restart, no env change):
-POST /market-data/source {"vendor":"fyers"}   # platform-admin only
-# or Settings → Broker Connect. Persisted in broker_connections; the .env
-# MARKET_DATA_VENDOR is only the first-boot default.
-```
-
-**Multi-broker (Fyers ↔ Nuvama ↔ Kite).** The active vendor is runtime state
-(`vendor_state`, mirrored by the `broker_connections.meta.is_active_source` flag).
-Choosing a broker deactivates the others (keeping their tokens for instant
-switch-back) and reroutes all live data. Nuvama (`nuvama_provider`, `APIConnect`
-SDK) and Kite (`kite_provider`, `kiteconnect` SDK) mirror the Fyers provider's
-dict shapes, cache, and last-good/mock-fallback discipline (Kite uses an
-`unavailable` sentinel instead of mock). The **market-data feed is a single
-shared platform connection** — all tenants read it (per-user broker tokens are a
-future phase). See `developementdocs/` for the runtime-switch design.
 
 | Function | Mock | Fyers |
 |---|---|---|
@@ -156,81 +144,6 @@ Token rotation (single-use):
 > `lib/session.ts`) so concurrent callers — multiple 401s, the boot-time restore,
 > or React StrictMode's double-invoked effects — share a single rotation instead
 > of racing it (a race would 401 the second caller and bounce the user to login).
-
-### Account lifecycle (email verification + password reset)
-
-- **Register** creates an unverified user and emails a verification link
-  (`email_tokens`, single-use SHA-256-hashed). `EMAIL_VERIFICATION_REQUIRED`
-  (default off) controls whether unverified users can log in.
-- **Password reset**: `POST /auth/forgot-password` (always 200, no account
-  enumeration) → emailed link → `POST /auth/reset-password` sets the new hash and
-  **revokes every refresh token** (logs out all sessions).
-- Email is sent via SMTP when configured, else the link is logged; in dev without
-  SMTP the API returns it as `dev_link`. Transport: `services/email_service.py`.
-- Auth endpoints are rate-limited (`core/rate_limit.py`) — Redis-backed
-  fixed-window shared across workers, with an in-process fallback + circuit
-  breaker, keyed on the real client IP (`X-Forwarded-For` only when
-  `TRUST_PROXY_HEADERS=true`).
-
----
-
-## Tenant Isolation & Authorization
-
-- **App-layer scoping is primary**: user/org queries filter by `user_id` / the
-  server-resolved active org (`ctx.tenant_id`), never a client-supplied id.
-- **RLS is defense-in-depth** (migration `c3f1a9b7e2d4`): policies on the
-  user-owned tables (`broker_connections`, `refresh_tokens`, `user_preferences`,
-  `audit_logs`) key on the `app.user_id` session var set per request in
-  `get_tenant_context`; the org plane keys on `app.tenant_id`. Inert until the app
-  runs under the non-superuser `strikfin_app` role — see
-  `developementdocs/RLS_DEPLOYMENT.md`.
-- **RBAC**: `require_permission` / `require_role` (org roles) and
-  `require_platform_admin` (`PLATFORM_ADMIN_USER_IDS`) for shared-feed / broker
-  operations. The market-data source is a shared platform concern, so switching /
-  revoking it and changing broker credentials are platform-admin only.
-
----
-
-## Compliance
-
-- **SEBI disclaimer on every analytics surface** — one `<Disclosure/>` bar in the
-  frontend `AppLayout` covers all authenticated pages; the Copilot keeps an extra
-  AI-specific note.
-- **AI disclosure is enforced server-side** — `copilot._ensure_disclosure`
-  appends the disclosure to every answer (OpenAI / Anthropic / rule-based), never
-  relying on the model.
-- **Audit log** (`services/audit_service.py`, append-only `audit_logs`) records
-  auth events **and** broker/credential/source changes (connect, disconnect,
-  switch, revoke, credentials set/delete) with actor user id + IP.
-
----
-
-## Observability (`core/logging.py`, `core/metrics.py`, `core/middleware.py`)
-
-- **Structured logs**: every line carries `req=<request-id> user=<user-id>` from
-  contextvars set by `RequestContextMiddleware` (which also times each request,
-  emits an access log, and echoes `X-Request-ID`). Text or JSON (`LOG_JSON`).
-- **Metrics** (in-process registry): `market_data_fallback_total{source}` (broker
-  429/throttle proxy), `ws_active_connections` + connect/disconnect counters,
-  `ingest_last_tick_epoch` heartbeat, HTTP request/error counters. Exposed at
-  `GET /metrics` (platform-admin).
-- **Health**: `GET /health` (liveness), `/health/ready` (DB + Redis; 503 if DB
-  down), `/health/detailed` (platform-admin — vendor, ingestion tick age, WS
-  counts).
-
----
-
-## Deployment (`docker-compose.yml`, `*/Dockerfile`, `.github/workflows/ci.yml`)
-
-- **Docker**: backend (uv/Python 3.11) + frontend (Vite build → nginx that also
-  proxies `/api`+WS+`/health`) + Postgres + Redis, one `docker compose up --build`.
-- **Migrations decoupled from app boot** (production): the entrypoint runs
-  `alembic upgrade head` when `RUN_MIGRATIONS=true`, or a one-off job for
-  multi-replica. Dev still auto-migrates on startup.
-- **CI**: GitHub Actions runs pytest + `alembic upgrade head` on a real Postgres
-  service, plus frontend typecheck/build/vitest.
-- Runbooks: `developementdocs/DEPLOYMENT.md`, `BACKUP_DR.md` (pg_dump + PITR),
-  `BROKER_REAUTH_RUNBOOK.md`.
 
 ---
 
@@ -304,9 +217,6 @@ the `useInstrument` hook, so it survives reloads and stays in sync across pages.
 | URL path | Page component | Primary API call(s) |
 |---|---|---|
 | `/` | `LoginPage` | `POST /auth/login`, `POST /auth/register` |
-| `/verify-email` | `VerifyEmailPage` | `POST /auth/verify-email` |
-| `/forgot-password` | `ForgotPasswordPage` | `POST /auth/forgot-password` |
-| `/reset-password` | `ResetPasswordPage` | `POST /auth/reset-password` |
 | `/dashboard` | `DashboardPage` | `GET /dashboard` + `GET /options/{id}/metrics` + `GET /options/{id}/chain` |
 | `/advanced-dashboard` | `AdvancedDashboardPage` | `GET /dashboard` + `GET /index/{id}/futures` + `GET /options/{id}/metrics` |
 | `/options` | `OptionsPage` | `GET /options/{id}/metrics`, `GET /options/{id}/chain` |

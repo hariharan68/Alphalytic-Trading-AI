@@ -25,8 +25,6 @@ from typing import Any
 
 from starlette.websockets import WebSocket
 
-from app.core import metrics
-
 logger = logging.getLogger(__name__)
 
 
@@ -42,21 +40,15 @@ class ConnectionManager:
         await ws.accept()
         async with self._lock:
             self._conn_channels[ws] = set()
-            metrics.inc("ws_connections_total")
-            metrics.set_gauge("ws_active_connections", len(self._conn_channels))
 
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
-            existed = ws in self._conn_channels
             for ch in self._conn_channels.pop(ws, set()):
                 subs = self._subs.get(ch)
                 if subs:
                     subs.discard(ws)
                     if not subs:
                         self._subs.pop(ch, None)
-            if existed:
-                metrics.inc("ws_disconnections_total")
-                metrics.set_gauge("ws_active_connections", len(self._conn_channels))
 
     async def subscribe(self, ws: WebSocket, channels: list[str]) -> None:
         async with self._lock:

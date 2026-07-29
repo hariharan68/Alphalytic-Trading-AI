@@ -17,7 +17,6 @@ hours (IST) when INGEST_MARKET_HOURS_ONLY is set.
 """
 import asyncio
 import logging
-import time as _time
 from datetime import datetime, time, timedelta, timezone
 
 # India Standard Time — fixed UTC+5:30 (India observes no DST). A fixed offset is
@@ -27,7 +26,6 @@ from datetime import datetime, time, timedelta, timezone
 # options_lab_service.py / dashboard.py.
 _IST = timezone(timedelta(hours=5, minutes=30))
 
-from app.core import metrics
 from app.core.config import settings
 from app.db.models import IndexLiveData
 from app.db.session import AsyncSessionLocal
@@ -43,14 +41,6 @@ _MARKET_CLOSE = time(15, 30)
 
 # Module-level handles so lifespan shutdown can cancel cleanly.
 _tasks: list[asyncio.Task] = []
-
-# Liveness heartbeat: epoch seconds of the last completed index-loop iteration.
-# 0.0 = never ticked. Read by the /health/detailed readiness check.
-_last_index_tick: float = 0.0
-
-
-def last_index_tick() -> float:
-    return _last_index_tick
 
 
 def is_market_open(now: datetime | None = None) -> bool:
@@ -76,12 +66,9 @@ async def _snapshot_index() -> None:
             try:
                 s = get_spot(iid)
                 ltp = float(s.get("last_price") or 0)
-                src = s.get("source")
                 # Don't pollute history with fallback/empty quotes (mock, or the
-                # Kite "unavailable" no-data sentinel). Count fallbacks — a rising
-                # counter means the broker is throttling (429) or down.
-                if ltp <= 0 or src in ("mock_fallback", "unavailable"):
-                    metrics.inc("market_data_fallback_total", labels={"source": str(src or "empty")})
+                # Kite "unavailable" no-data sentinel).
+                if ltp <= 0 or s.get("source") in ("mock_fallback", "unavailable"):
                     continue
                 db.add(IndexLiveData(
                     instrument_id=iid,
@@ -127,12 +114,6 @@ async def _index_loop() -> None:
             raise
         except Exception:
             logger.exception("ingestion loop iteration failed")
-        finally:
-            # Heartbeat every iteration (even when gated outside market hours) so
-            # a stalled loop is detectable via /health/detailed.
-            global _last_index_tick
-            _last_index_tick = _time.time()
-            metrics.set_gauge("ingest_last_tick_epoch", _last_index_tick)
         await asyncio.sleep(interval)
 
 

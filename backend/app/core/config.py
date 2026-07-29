@@ -28,10 +28,6 @@ class Settings(BaseSettings):
     # console in raw SQL. Set SQL_ECHO=true in .env to log every statement.
     SQL_ECHO: bool = False
 
-    # ── Logging / observability ───────────────────────────────
-    LOG_LEVEL: str = "INFO"          # DEBUG|INFO|WARNING|ERROR (ignored if DEBUG=true)
-    LOG_JSON: bool = False           # true → one JSON object per line (for log shippers)
-
     # ── Auth ──────────────────────────────────────────────────
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
@@ -134,60 +130,6 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
-
-    # ── Platform administration ───────────────────────────────
-    # The SHARED market-data source (which broker ingests the global feed all
-    # tenants read) is a PLATFORM operation, not a per-user one. Only the user
-    # ids listed here may switch / deactivate / revoke the active data source and
-    # change the shared app's broker credentials. CSV of numeric user ids, e.g.
-    # "1" for the original single operator. Empty = the platform source-control
-    # endpoints are locked for everyone (secure default) — set your own user id
-    # here to regain control after upgrading. Per-user broker *account linking*
-    # (a tenant connecting their own broker) is governed by the broker.connect
-    # permission, not this list.
-    PLATFORM_ADMIN_USER_IDS: str = ""
-
-    @property
-    def platform_admin_ids(self) -> set[int]:
-        out: set[int] = set()
-        for part in (self.PLATFORM_ADMIN_USER_IDS or "").split(","):
-            part = part.strip()
-            if part.isdigit():
-                out.add(int(part))
-        return out
-
-    # ── Auth lifecycle (email verification / password reset) ──
-    # Public base URL of the FRONTEND, used to build the links emailed to users
-    # (e.g. {APP_BASE_URL}/verify-email?token=...). No trailing slash.
-    APP_BASE_URL: str = "http://localhost:5173"
-    # When True, unverified users cannot log in (they must click the verification
-    # link first). Off by default so enabling verification is non-breaking; turn
-    # it on once email delivery is configured and proven.
-    EMAIL_VERIFICATION_REQUIRED: bool = False
-    EMAIL_VERIFY_TTL_HOURS: int = 24        # verification link lifetime
-    PASSWORD_RESET_TTL_MINUTES: int = 60    # reset link lifetime
-
-    # ── Email (SMTP) ──────────────────────────────────────────
-    # Leave SMTP_HOST empty for DEV: emails are not sent, the link is logged
-    # (and, in APP_ENV=development only, returned in the API response so you can
-    # test the flow without a mail server). Set SMTP_* in production to deliver.
-    SMTP_HOST: str = ""
-    SMTP_PORT: int = 587
-    SMTP_USER: str = ""
-    SMTP_PASSWORD: str = ""
-    SMTP_FROM: str = "Strikfin <no-reply@strikfin.local>"
-    SMTP_STARTTLS: bool = True
-
-    @property
-    def email_enabled(self) -> bool:
-        return bool(self.SMTP_HOST.strip())
-
-    # ── Reverse-proxy / client IP (rate limiting) ─────────────
-    # When the app runs behind a trusted proxy/load balancer, the real client IP
-    # is in X-Forwarded-For (request.client.host would be the proxy). Only trust
-    # that header when TRUST_PROXY_HEADERS=true, or a client can spoof its IP to
-    # dodge rate limits.
-    TRUST_PROXY_HEADERS: bool = False
 
 
 @lru_cache

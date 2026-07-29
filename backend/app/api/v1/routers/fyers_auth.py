@@ -21,7 +21,7 @@ Step 4: DELETE /api/v1/auth/fyers/token
 import html
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from app.brokers.connections import (
@@ -30,9 +30,8 @@ from app.brokers.connections import (
     set_active_source,
 )
 from app.brokers.registry import reset_provider
-from app.core.deps import CurrentUserId, DBSession, PlatformAdminId
+from app.core.deps import CurrentUserId, DBSession
 from app.core.token_store import clear_access_token
-from app.services import audit_service as audit
 from app.market_data import vendor_state
 from app.services import fyers_auth_service as svc
 from app.services.fyers_auth_service import FyersAuthError
@@ -87,8 +86,6 @@ async def fyers_callback(
     try:
         access_token = svc.exchange_code(one_time)
         await svc.persist_and_activate(db, access_token)
-        await audit.record(db, "FYERS_CONNECT", user_id=None, detail={"via": "oauth_callback"})
-        await db.commit()
         logger.info("✓ Fyers access token generated and saved")
         return _success_page()
     except FyersAuthError as e:
@@ -121,25 +118,20 @@ async def get_fyers_credentials(_uid: CurrentUserId):
 
 
 @router.post("/credentials")
-async def save_fyers_credentials(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+async def save_fyers_credentials(payload: dict, _uid: CurrentUserId):
     """Validate and persist App ID + Secret ID (to .env + live settings). Takes
-    effect immediately — no restart. The Secret is never echoed back.
-    PLATFORM-ADMIN ONLY — this is the shared app's Fyers registration."""
+    effect immediately — no restart. The Secret is never echoed back."""
     try:
-        result = svc.save_credentials(
+        return svc.save_credentials(
             payload.get("app_id", ""), payload.get("secret_id", "")
         )
     except FyersAuthError as e:
         raise HTTPException(400, detail={"code": "FYERS_BAD_CREDENTIALS", "message": str(e)})
-    await audit.record(db, "FYERS_CREDENTIALS_SET", user_id=_admin, ip=audit.ip_of(request))
-    await db.commit()
-    return result
 
 
 @router.delete("/credentials")
-async def delete_fyers_credentials(request: Request, db: DBSession, _admin: PlatformAdminId):
-    """Revoke: clear the token, remove App ID/Secret, and fall back to mock.
-    PLATFORM-ADMIN ONLY — affects the shared feed."""
+async def delete_fyers_credentials(db: DBSession, _uid: CurrentUserId):
+    """Revoke: clear the token, remove App ID/Secret, and fall back to mock."""
     clear_access_token()
     svc.remove_credentials()
     try:
@@ -147,7 +139,6 @@ async def delete_fyers_credentials(request: Request, db: DBSession, _admin: Plat
         if await get_active_source(db, user_id=None) is None:
             await set_active_source(db, "mock", user_id=None)
             vendor_state.set_active_vendor("mock")
-        await audit.record(db, "FYERS_CREDENTIALS_DELETE", user_id=_admin, ip=audit.ip_of(request))
         await db.commit()
     except Exception:
         logger.warning("Fyers revoke DB step failed (creds cleared)", exc_info=True)
@@ -160,18 +151,14 @@ async def delete_fyers_credentials(request: Request, db: DBSession, _admin: Plat
 # ─────────────────────────────────────────────────────────────
 
 @router.post("/exchange")
-async def exchange_fyers_code(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+async def exchange_fyers_code(payload: dict, db: DBSession, _uid: CurrentUserId):
     """Manually exchange a one-time auth code for a token (when the popup flow
-    isn't usable). Body: { "auth_code": "..." }. PLATFORM-ADMIN ONLY —
-    activates the shared feed's token."""
+    isn't usable). Body: { "auth_code": "..." }."""
     try:
         access_token = svc.exchange_code(payload.get("auth_code", ""))
         await svc.persist_and_activate(db, access_token)
     except FyersAuthError as e:
         raise HTTPException(502, detail={"code": "FYERS_EXCHANGE_FAILED", "message": str(e)})
-    await audit.record(db, "FYERS_CONNECT", user_id=_admin, ip=audit.ip_of(request),
-                       detail={"via": "exchange"})
-    await db.commit()
     return {"message": "Token exchanged and saved", "status": "connected"}
 
 
@@ -180,16 +167,15 @@ async def exchange_fyers_code(payload: dict, request: Request, db: DBSession, _a
 # ─────────────────────────────────────────────────────────────
 
 @router.delete("/token")
-async def clear_fyers_token(request: Request, db: DBSession, _admin: PlatformAdminId):
+async def clear_fyers_token(db: DBSession, _uid: CurrentUserId):
     """Disconnect Fyers: clear the in-memory token and revoke the stored token.
-    If Fyers was the active data source, fall back to mock. PLATFORM-ADMIN ONLY."""
+    If Fyers was the active data source, fall back to mock."""
     clear_access_token()
     try:
         await revoke_broker_token(db, "fyers", user_id=None)
         if await get_active_source(db, user_id=None) is None:
             await set_active_source(db, "mock", user_id=None)
             vendor_state.set_active_vendor("mock")
-        await audit.record(db, "FYERS_DISCONNECT", user_id=_admin, ip=audit.ip_of(request))
         await db.commit()
     except Exception:
         logger.warning("Fyers token DB revoke failed (cleared in memory)", exc_info=True)
@@ -233,11 +219,10 @@ async def debug_chain(instrument_id: int, _uid: CurrentUserId):
 # ─────────────────────────────────────────────────────────────
 
 @router.post("/token")
-async def set_fyers_token_manually(payload: dict, request: Request, db: DBSession, _admin: PlatformAdminId):
+async def set_fyers_token_manually(payload: dict, db: DBSession, _uid: CurrentUserId):
     """
     Manually set a Fyers access token.
     Useful when you generate the token externally.
-    PLATFORM-ADMIN ONLY — sets the shared feed's token.
 
     Body: { "access_token": "your_token_here" }
     """
@@ -253,9 +238,6 @@ async def set_fyers_token_manually(payload: dict, request: Request, db: DBSessio
 
     # Persist (hot + durable), activate Fyers, and reset provider caches.
     await svc.persist_and_activate(db, token)
-    await audit.record(db, "FYERS_CONNECT", user_id=_admin, ip=audit.ip_of(request),
-                       detail={"via": "manual_token"})
-    await db.commit()
     logger.info("✓ Fyers token set manually")
 
     return {

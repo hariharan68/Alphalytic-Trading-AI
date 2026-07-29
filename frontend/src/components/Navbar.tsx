@@ -719,7 +719,7 @@ export function Navbar() {
     } finally {
       clear()
       toast.success('Signed out')
-      navigate('/login', { replace: true })
+      navigate('/', { replace: true })
     }
   }
 

@@ -61,10 +61,6 @@ class User(Base):
     state:        Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     auth_provider:Mapped[str]           = mapped_column(String(20), nullable=False, server_default=text("'email'"))
     is_active:    Mapped[bool]          = mapped_column(Boolean, default=True, nullable=False)
-    # Whether the email address has been confirmed via a verification link. New
-    # email/password sign-ups start False; the verification flow flips it True.
-    # (Existing rows are backfilled True in the migration so nobody is locked out.)
-    email_verified:Mapped[bool]         = mapped_column(Boolean, nullable=False, server_default=text("false"))
     created_at:   Mapped[datetime]      = mapped_column(UTCDateTime, default=_now, nullable=False)
     last_login_at:Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
@@ -109,29 +105,6 @@ class RefreshToken(Base):
 
     __table_args__ = (
         Index("ix_refresh_tokens_user", "user_id"),
-    )
-
-
-class EmailToken(Base):
-    """Single-use, hashed tokens for email actions — email verification and
-    password reset. Only the SHA-256 hash of the raw token is stored (mirrors
-    RefreshToken); the raw token travels only in the emailed link. A token is
-    valid while `consumed_at IS NULL` and `expires_at` is in the future.
-    """
-    __tablename__ = "email_tokens"
-
-    id:         Mapped[int]           = mapped_column(BIGINT, primary_key=True, autoincrement=True)
-    user_id:    Mapped[int]           = mapped_column(
-        BIGINT, ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False
-    )
-    purpose:    Mapped[str]           = mapped_column(String(20), nullable=False)  # verify_email | reset_password
-    token_hash: Mapped[str]           = mapped_column(String(255), unique=True, nullable=False)
-    expires_at: Mapped[datetime]      = mapped_column(UTCDateTime, nullable=False)
-    consumed_at:Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
-    created_at: Mapped[datetime]      = mapped_column(UTCDateTime, default=_now, nullable=False)
-
-    __table_args__ = (
-        Index("ix_email_tokens_user_purpose", "user_id", "purpose"),
     )
 
 

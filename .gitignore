@@ -3,10 +3,6 @@
 .env.*
 !.env.example
 
-#Refrences
-developementdocs
-developement2docs
-
 # Python / uv
 .venv/
 venv/
