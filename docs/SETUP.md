@@ -123,13 +123,25 @@ The `DB_USER` role must own — or have `CONNECT`, `CREATE`, and read/write priv
 
 ### Verify the connection
 
-Start the backend (Step 5) — on a successful connection it logs `✓ Database tables ready`. If the credentials, host, or port are wrong it logs `✗ DB table creation failed … check PostgreSQL connection`.
+Start the backend (Step 5). In `APP_ENV=development` it runs Alembic at startup and logs:
+
+```
+✓ Database migrated to head (Alembic)
+✓ Instruments seeded
+✓ Instrument snapshot hydrated (3 active)
+```
+
+If the credentials, host, or port are wrong it logs `✗ DB migration failed: …` followed by `Continuing — check PostgreSQL / run \`uv run alembic upgrade head\``. The app deliberately **keeps running** so you can fix the DB without restarting the process.
+
+> The backend never calls `Base.metadata.create_all` — that would create tables ahead of the migrations, which then fail with "already exists" and skip the seed. Schema comes from Alembic only.
 
 ---
 
 ## Step 4: Database Migrations
 
-Alembic is wired up (`alembic/env.py` points at the app models/URL) and `alembic/versions/` holds a real history: baseline schema → instrument master columns → `broker_connections` → the multi-tenant tables → user-profile fields + `user_preferences`. Alembic is the source of truth; `docs/postgres_db_creation.sql` is a standalone recreate kept in sync for reference only.
+Alembic is wired up (`alembic/env.py` points at the app models/URL) and `alembic/versions/` holds a real 6-revision history: baseline schema → instrument master columns → `broker_connections` → the multi-tenant tables → user-profile fields + `user_preferences` → snapshot `lot_size` + `instruments.option_expiry_rule` (head **`b7c41f9a2d05`**). Alembic is the source of truth; `docs/postgres_db_creation.sql` is a standalone recreate kept in sync for reference only — nothing in the app or deploy path runs it.
+
+> **In development you can skip this step** — the backend runs `alembic upgrade head` itself on startup. Run it manually for `APP_ENV=production`, in CI, or when you want migrations applied without booting the app.
 
 ### Build the schema from scratch
 
@@ -246,8 +258,90 @@ The PostgreSQL service isn't running or `DB_PORT` is wrong. Start the Postgres s
 ### `alembic: Target database is not up to date`
 Run `uv run alembic upgrade head` from the `backend/` directory.
 
+### `FAILED: Can't locate revision identified by '<hash>'`
+
+The `alembic_version` table points at a revision that **no longer exists in
+`alembic/versions/`** — typically because a branch whose migrations were applied
+locally was later reverted or rebased away. Alembic then refuses to do anything,
+including `current` and `upgrade head`, so the dev-startup migration step fails on
+every boot (logged as `✗ DB migration failed`; the app continues to run).
+
+Diagnose — compare what the code has against what the DB claims:
+
+```bash
+uv run alembic heads          # the revision the code expects
+```
+```sql
+SELECT version_num FROM alembic_version;   -- the revision the DB thinks it is on
+```
+
+**Before fixing, check whether the schema is actually correct.** The stamp being
+wrong does not mean the tables are wrong — a reverted branch usually leaves the
+columns in place. Verify the head revision's columns exist, e.g. for
+`b7c41f9a2d05`:
+
+```sql
+SELECT column_name FROM information_schema.columns
+WHERE table_name = 'option_chain_snapshots'
+  AND column_name IN ('lot_size', 'future_price');
+```
+
+- **Columns present** → the schema already matches head; only the bookkeeping is
+  wrong. Re-point the stamp without running any DDL:
+  ```bash
+  uv run alembic stamp head
+  ```
+- **Columns missing** → the schema really is behind. Stamp back to the last
+  revision that *does* match the DB, then upgrade:
+  ```bash
+  uv run alembic stamp <known-good-revision>
+  uv run alembic upgrade head
+  ```
+
+> `alembic stamp` only rewrites `alembic_version` — it runs no migrations. Never
+> stamp past a revision whose DDL has not actually been applied, or the next
+> autogenerate will silently skip real changes.
+
 ### `FYERS_NOT_CONFIGURED`
 `FYERS_APP_ID` and/or `FYERS_SECRET_ID` are missing from `.env`. These are only needed when `MARKET_DATA_VENDOR=fyers`.
+
+### Port 8000 answers, but with the wrong app (or `WinError 10013`)
+
+Another project on this machine (**StrikeFluency**) also binds port 8000. If its
+backend is running, `http://localhost:8000` will answer — but with *its* routes,
+so `/api/docs` 404s and `/health` returns an unfamiliar payload.
+
+Tell them apart by the `/health` body:
+
+| App | `/health` returns | Swagger at |
+|---|---|---|
+| Strikfin | `{"status":"ok","app":"Strikfin","env":…,"vendor":…,"llm":…}` | `/api/docs` |
+| StrikeFluency | `{"status":"ok","environment":…,"execution_mode":"paper_only",…}` | `/docs` |
+
+Fix: stop the other backend, or start Strikfin on a different port
+(`uv run app.py --port 8001`). Note that **port owner ≠ the process you started** —
+an orphaned `multiprocessing.spawn` child can survive killing its parent, so find
+the real owner by command line:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name like '%python%'" |
+  Select-Object ProcessId, CommandLine
+```
+
+### Prices are wrong / SENSEX ≈ 80,4xx / VIX ≈ 14–15 while the market is elsewhere
+
+You are being served the **mock fallback** after Fyers rejected a request (usually
+HTTP 429). The tell is `source == "mock_fallback"` in the response. Fyers rate-limits
+`quotes()` **per app/account, shared across every connection** — so a second Fyers
+consumer on this machine (the **openalgo** streamer, or a duplicate Strikfin backend)
+drains the same quota.
+
+Fix operationally, not in code: keep openalgo off (or give it a separate Fyers app),
+run exactly one backend, and let the quota recover (per-minute limits clear in ~1 min;
+a burned daily cap resets at midnight IST). Diagnostic: if `get_profile` and
+`optionchain` return 200 while `quotes()` returns `{code: 429}`, it is throttling, not
+a bug. The scheduler skips `mock_fallback` rows, so a mock day persists **zero**
+`index_live_data` rows.
 
 ### `CheckViolationError: ... violates check constraint "ck_ocr_iv"` (RESOLVED)
 This used to fire when Fyers returned `iv = 0` for deep ITM/OTM strikes. It is **fixed**: the constraint is `iv IS NULL OR iv > 0`, the Fyers provider now returns `None` for unrecoverable IV (recovered via Black-76 put-call parity), and the ingestion path stores **`NULL` instead of `0`** — so option snapshots persist cleanly. If you still see it on an old database, ensure the constraint is `CHECK (iv IS NULL OR iv > 0)` (it is in `docs/postgres_db_creation.sql` and the Alembic baseline).

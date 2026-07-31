@@ -84,7 +84,8 @@ Instrument **master** — the single source of truth for what an instrument *is*
 | `underlying` | VARCHAR(40) | Yes | NULL | |
 | `tick_size` | DECIMAL(12,4) | Yes | NULL | |
 | `strike_step` | DECIMAL(12,2) | Yes | NULL | Replaces mock `_STEP` / `round(spot/50)` |
-| `expiry_rule` | VARCHAR(40) | Yes | NULL | Replaces the last-Thursday builder |
+| `expiry_rule` | VARCHAR(40) | Yes | NULL | **FUTURES** expiry cadence (monthly). Replaces the last-Thursday builder. Seeded `MONTHLY_LAST_THU` for all three indices |
+| `option_expiry_rule` | VARCHAR(40) | Yes | NULL | **OPTION** expiry cadence — distinct from `expiry_rule`. SEBI sets it per index: `WEEKLY_TUE` (NIFTY 50, SENSEX) / `MONTHLY_LAST_THU` (BANKNIFTY). Interpreted by `app/market_data/expiry.upcoming_option_expiries` |
 | `vendor_symbols` | JSONB | No | `{}` | Per-vendor symbol map (spot/option/futures template) |
 | `snapshot_enabled` | BOOLEAN | No | `true` | Whether the scheduler snapshots this instrument |
 | `status` | VARCHAR(20) | No | `'ACTIVE'` | `ACTIVE` / `DELISTED` / `SUSPENDED` |
@@ -126,7 +127,8 @@ Header record for each option chain pull. Child rows live in `option_chain_rows`
 | `expiry_date` | DATE | No | — | Near-month expiry date |
 | `snap_ts` | DATETIME | No | — | Snapshot timestamp (UTC) |
 | `spot` | DECIMAL(12,2) | No | — | Underlying spot at this snapshot |
-| `future_price` | DECIMAL(12,2) | Yes | NULL | Tradable current-month FUTURES price (`> 0` check). Options Lab price overlays plot this, not spot; falls back to `spot` on read for pre-column rows / failed fetch |
+| `future_price` | DECIMAL(12,2) | Yes | NULL | Tradable current-month FUTURES price (`ck_ocs_future_price`: `> 0`). Options Lab price overlays plot this, not spot; falls back to `spot` on read for pre-column rows / failed fetch (`OptionsLabService._fut_of`) |
+| `lot_size` | INT | Yes | NULL | Contract lot size **frozen** at capture time (`ck_ocs_lot_size`: `> 0`). SEBI lot sizes change over time, so freezing keeps historical lot-scaled reads (GEX notional, "Show Lot") correct across a change. Falls back to the instrument master on read for pre-column rows (`OptionsLabService._lot_of`) |
 | `atm_strike` | DECIMAL(12,2) | No | — | At-the-money strike |
 | `total_call_oi` | BIGINT | Yes | NULL | Sum of all CE OI |
 | `total_put_oi` | BIGINT | Yes | NULL | Sum of all PE OI |
@@ -479,11 +481,41 @@ erDiagram
 | `ai_trade_signals` | **Append-only** |
 | `signal_outcomes` | Mutable — updated as a signal is re-scored, then settled (`status` OPEN→WIN/LOSS/EXPIRED/NEUTRAL) |
 | `audit_logs` | **Append-only** |
+| `user_preferences` | Mutable — upserted by `PUT /me/preferences` |
+| `broker_connections` | Mutable — token/status updated on every connect, refresh, or revoke |
+| `organizations`, `memberships`, `roles`, `permissions`, `role_permissions`, `api_keys`, `plans`, `subscriptions` | Mutable — tenancy/config plane |
+
+---
+
+## Migration History (Alembic)
+
+`backend/alembic/versions/` holds the live history — **Alembic is the source of truth** for the schema. Current head is `b7c41f9a2d05`.
+
+| Revision | Adds |
+|---|---|
+| `5a2843c19f71` | Baseline — the full current schema at the time of adoption |
+| `debc9e15fc9b` | Instrument-master rich columns (`segment`, `strike_step`, `expiry_rule`, `vendor_symbols`, …) |
+| `a2aa386db8ed` | `broker_connections` table |
+| `359a6ec8421d` | Multi-tenant plane (orgs / roles / permissions / memberships / api_keys / plans / subscriptions) |
+| `20afea002e7e` | User profile fields + `user_preferences` |
+| `b7c41f9a2d05` | `option_chain_snapshots.lot_size` + `instruments.option_expiry_rule` |
+
+Apply with `uv run alembic upgrade head` from `backend/`.
+
+> `docs/postgres_db_creation.sql` is a standalone from-scratch recreate kept in sync for reference (and validated idempotent), but **nothing in the app or deploy path runs it** — use Alembic.
 
 ---
 
 ## Views and Stored Procedures
 
-<!-- TODO: confirm — no SQL views or stored procedures are defined in the current codebase or Alembic migrations. The alembic/versions/ directory is empty. Add entries here once views/procs are created. -->
+No views or stored procedures are created by the application or by Alembic — all aggregation and computation happens in the Python engine and service layers.
 
-No database views or stored procedures exist at this time. All aggregation and computation happens in the Python engine and service layers.
+The reference script `docs/postgres_db_creation.sql` does define three convenience views for manual/ad-hoc querying. They are **not** used by any application code:
+
+| View | Purpose |
+|---|---|
+| `vw_latest_index_snapshot` | Most recent `index_live_data` row per instrument |
+| `vw_latest_option_snapshot` | Most recent `option_chain_snapshots` row per instrument (incl. `future_price`) |
+| `vw_daily_institutional_summary` | Per-day rollup of `institutional_activity` |
+
+That script also enables row-level security policies on the tenant-scoped tables — again reference-only, since the app does not run it.

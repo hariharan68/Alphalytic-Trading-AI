@@ -109,7 +109,7 @@ percentile = (atm_iv − lo) / (hi − lo) × 100
 
 Where `lo = 10.0` and `hi = 25.0` (typical NIFTY/SENSEX ATM IV band). This is a **linear proxy** — production should use a rolling 1-year IV history.
 
-Labels: `Very Low` (0–19) · `Low` (20–39) · `Moderate` (40–59) · `High` (60–79) · `Very High` (80–100)
+Labels come from the companion helper **`iv_percentile_label(pct)`**: `Very Low` (0–19) · `Low` (20–39) · `Moderate` (40–59) · `High` (60–79) · `Very High` (80–100). It returns `None` for a `None` input, so an unrecoverable IV never renders a misleading "Very Low".
 
 ---
 
@@ -214,6 +214,8 @@ Fuses the options, smart-money, institutional, and sentiment modules into a sing
 | `reasoning` | `str` | Plain-English markdown string (top-4 evidence) |
 | `evidence` | `dict` | Per-module evidence strings |
 
+The companion helper **`bias_label(bias)`** maps the integer to its display string (`Bullish` / `Neutral` / `Bearish`) — the single place that mapping lives, so the API, the copilot, and the UI never disagree on wording.
+
 ### Weighted Vote
 
 ```
@@ -275,6 +277,8 @@ These values are labeled `disclosure_mode = "intelligence"` and are **NOT invest
 ## 3. Short Covering Detector (`engines/short_covering.py`)
 
 Detects a classic Indian market short covering rally pattern: market opens bearish → sells off → reverses post-noon as call-short sellers exit.
+
+**Entry point:** `detect_short_covering(...) -> ShortCoveringResult` (returning `SignalFactor` rows + a verdict string). Surfaced by `GET /index/{id}/short-covering`.
 
 ### Signal Weights (must sum to 100)
 

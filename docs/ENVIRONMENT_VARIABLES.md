@@ -12,7 +12,7 @@ Case-insensitive. Extra variables in `.env` are silently ignored.
 |---|---|---|---|---|
 | `APP_NAME` | `Strikfin` | No | No | Display name (used in logs + health endpoint) |
 | `APP_VERSION` | `1.0.0` | No | No | Version string shown in the startup banner and OpenAPI |
-| `APP_ENV` | `development` | No | No | `development` (auto-creates tables + seeds instruments) or `production` (Alembic-managed) |
+| `APP_ENV` | `development` | No | No | `development` runs `alembic upgrade head` **and** the instrument seed at startup, so a fresh checkout is ready with no manual step. `production` does neither — run migrations in the deploy pipeline. (Note: the app never uses `Base.metadata.create_all` — that would create tables ahead of migrations, which then fail as "already exists".) |
 | `DEBUG` | `False` | No | No | Enables verbose app logging |
 | `SQL_ECHO` | `False` | No | No | Logs every SQL statement. Decoupled from `DEBUG` so app debug logs don't drown in raw SQL |
 
@@ -80,6 +80,19 @@ breaks a request (see [ARCHITECTURE.md](ARCHITECTURE.md#caching-layer-appcorecac
 
 ---
 
+## WebSockets
+
+| Variable | Default | Required | Sensitive | Purpose |
+|---|---|---|---|---|
+| `WS_PUBLISH_INTERVAL_SECONDS` | `3` | No | No | Cadence at which the WS publisher pushes fresh quotes/OI to subscribers on `/api/v1/ws` |
+
+The publisher only does work for channels that currently have subscribers, and it
+reads through the same cache as the REST endpoints — so lowering this value does
+**not** increase load on the broker API. It is clamped to a minimum of 1 s.
+The publisher starts regardless of `INGEST_ENABLED`.
+
+---
+
 ## Background Ingestion & Signal Scoring
 
 | Variable | Default | Required | Sensitive | Purpose |
@@ -127,7 +140,9 @@ Only relevant when `MARKET_DATA_VENDOR=fyers`. All default to empty string.
 
 | Variable | Default | Required | Sensitive | Purpose |
 |---|---|---|---|---|
-| `BROKER_TOKEN_ENC_KEY` | `""` | No | **Yes** | Fernet key used to encrypt broker access/refresh tokens in the `broker_connections` table. Generate with `Fernet.generate_key()`. When empty, broker-connection token encryption is disabled (dev/single-user). |
+| `BROKER_TOKEN_ENC_KEY` | `""` | No | **Yes** | Fernet key used to encrypt broker access/refresh tokens at rest in `broker_connections`. Generate with `Fernet.generate_key()`. |
+
+> **Empty does not mean unencrypted.** When `BROKER_TOKEN_ENC_KEY` is blank, `brokers/connections._fernet()` derives a valid Fernet key deterministically from `SECRET_KEY` (SHA-256 → urlsafe-base64), so tokens are always encrypted. Set an explicit key in production so broker tokens can be rotated **independently of** `SECRET_KEY` — otherwise rotating `SECRET_KEY` silently makes every stored broker token undecryptable and every broker has to be reconnected.
 
 ---
 

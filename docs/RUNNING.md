@@ -56,7 +56,10 @@ Startup prints a structured **rich** banner (app version, endpoints, status). SQ
 |------|---------|
 | Install dependencies | `npm install` |
 | Start dev server | `npm run dev` |
-| Production build | `npm run build` |
+| Production build | `npm run build` (runs `tsc -b` first — a type error fails the build) |
+| Run the test suite | `npm test` (vitest, 37 tests) |
+| Lint | `npm run lint` |
+| Preview the built bundle | `npm run preview` |
 
 Run these from the `frontend/` directory.
 
@@ -68,6 +71,9 @@ Run these from the `frontend/` directory.
 |---------|-----|
 | Backend API | http://127.0.0.1:8000 |
 | API docs (Swagger) | http://localhost:8000/api/docs |
+| ReDoc | http://localhost:8000/api/redoc |
+| Health check | http://localhost:8000/health |
+| Live WebSocket | ws://localhost:8000/api/v1/ws?token=&lt;jwt&gt; |
 | Frontend | http://localhost:5173 |
 
 ---
@@ -79,5 +85,11 @@ Run these from the `frontend/` directory.
 **`uv: command not found`** — install uv: see [astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/), then reopen the terminal.
 
 **Port already in use** — start on another port: `uv run app.py --port 8001`.
+
+**Port 8000 answers but `/api/docs` 404s** — a *different* app owns the port. The sibling **StrikeFluency** project also binds 8000; its Swagger is at `/docs` and its `/health` reports `execution_mode: paper_only`. Strikfin's `/health` reports `{"app":"Strikfin", …}`. Stop the other backend or use `--port 8001`. Find the real owner by command line (an orphaned worker can outlive its parent):
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name like '%python%'" | Select-Object ProcessId, CommandLine
+```
 
 For database/connection and Fyers-token issues, see the *Common Setup Errors* section of [SETUP.md](./SETUP.md).

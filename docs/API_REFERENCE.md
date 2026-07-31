@@ -13,7 +13,7 @@ All protected endpoints require:
 Authorization: Bearer <access_token>
 ```
 
-`instrument_id` is always `1` (NIFTY 50) or `2` (SENSEX).
+`instrument_id` is a key into the DB-driven instrument master: `1` = NIFTY 50, `2` = SENSEX, `3` = BANK NIFTY. Instruments are **data, not code** — adding one is a row in `app/instruments/seed.py` (upserted on every startup), so this list grows without an API change. Enumerate the live set via `GET /instruments`.
 
 ---
 
@@ -416,7 +416,15 @@ Full option chain with per-strike build-up classification.
 
 ## Options Lab (`/options-lab`)
 
-Powers the Options Lab → Open Interest and Multi OI & Volume tools. Both are cached (`CACHE_TTL_OI`).
+Powers all five Options Lab tools (`/options-lab?tool=<slug>`). Every endpoint here is cached with `CACHE_TTL_OI`.
+
+| Tool slug | Endpoint(s) used |
+|---|---|
+| `open-interest` | `GET /options-lab/oi/{id}` |
+| `multi-oi-volume` | `GET /options-lab/oi-series/{id}` |
+| `put-call-ratio` | `GET /options-lab/pcr-series/{id}` |
+| `max-pain` | `GET /options-lab/oi/{id}` (reused — no dedicated endpoint; pain curve is computed client-side in `lib/maxpain.ts`) |
+| `gamma-exposure` | `GET /options-lab/gex-series/{id}` (raw inputs only — math in `lib/gex.ts`) |
 
 ### `GET /options-lab/oi/{instrument_id}`
 
@@ -493,6 +501,34 @@ All GEX computation (per-strike dealer GEX with per-1%-move `spot²·0.01` scali
     { "t": "2026-07-17T05:31:59Z", "spot": 24255.35,
       "c_oi": [/* aligned to strikes */], "c_iv": [/* %, null = unrecoverable */],
       "p_oi": [/* ... */], "p_iv": [/* ... */] }
+  ]
+}
+```
+
+---
+
+### `GET /options-lab/pcr-series/{instrument_id}`
+
+**Auth required:** Yes · **Cached** (`lab:pcr-series`, TTL `CACHE_TTL_OI`)
+
+Intraday **chain-wide** time-series powering the three stacked Put-Call Ratio charts: PCR, OI Change (Call vs Put), and Total OI (Call vs Put). Totals are summed across the **whole chain** — there is no strike window.
+
+- `pcr` = `put_oi / call_oi`, rounded to 4dp; **`null`** when `call_oi == 0` (never a divide-by-zero or a fake 0).
+- `fut` is the current-month **futures** price (`_fut_of`), matching the price-overlay convention.
+- Session assembly mirrors `oi-series`: a synthetic **09:15 open** point is prepended on a late start / single-snapshot day (reconstructed as `open_oi = oi − oi_change`, with opening OI-change forced to 0 and the future price held flat), and the official close is appended at 15:30 IST.
+- Timeframe selection (5m / 15m / 30m / 1h) is **client-side resampling** — the endpoint always returns every snapshot.
+
+**Response `200`** (abbreviated):
+```json
+{
+  "instrument_id": 1, "symbol": "NIFTY 50", "lot_size": 65,
+  "trade_date": "2026-07-26", "expiry_date": "2026-07-28",
+  "open_ts": "2026-07-26T03:45:00Z", "now_ts": "2026-07-26T09:59:00Z",
+  "data_quality": "intraday",
+  "series": [
+    { "t": "2026-07-26T03:45:00Z", "fut": 24358.0, "pcr": 0.78,
+      "call_oi": 45678900, "put_oi": 35629542,
+      "call_oi_chg": 0, "put_oi_chg": 0 }
   ]
 }
 ```
@@ -795,3 +831,67 @@ FastAPI's own request-validation failures (422) use the framework default `{"det
 | `409 Conflict` | Duplicate email on register | `{"error": {...}}` |
 | `422 Unprocessable Entity` | FastAPI schema/body validation error | `{"detail": [...]}` |
 | `500 Internal Server Error` | Unhandled exception | `{"error": {"code": "INTERNAL_ERROR", ...}}` |
+
+---
+
+## WebSocket (`/api/v1/ws`)
+
+A single multiplexed WebSocket carries live quote and OI pushes, replacing per-card polling on the dashboards.
+
+```
+ws://localhost:8000/api/v1/ws?token=<access_token>
+```
+
+**Auth is via the `token` query parameter** (browsers cannot set an `Authorization` header on a WebSocket handshake). The token is the same JWT access token used for REST. A missing, malformed, or expired token closes the socket immediately with code **`1008`** (policy violation) — there is no unauthenticated mode.
+
+On accept, the server sends:
+```json
+{ "type": "connected", "user_id": 1 }
+```
+
+### Channels
+
+Channel grammar is `"<kind>:<selector>"`. Two market kinds are exposed:
+
+| Channel | Meaning |
+|---|---|
+| `quote:{instrument_id}` | Spot quote for that instrument |
+| `oi:{instrument_id}` | Chain-wide OI totals + PCR for that instrument |
+
+Tenant/user channels (alerts, orders) are reserved, not implemented.
+
+### Client → server messages
+
+| Action | Payload | Server reply |
+|---|---|---|
+| Subscribe | `{"action":"subscribe","channels":["quote:1","oi:1"]}` | `{"type":"subscribed","channels":[...]}` **plus an immediate snapshot per channel** |
+| Unsubscribe | `{"action":"unsubscribe","channels":["quote:1"]}` | `{"type":"unsubscribed","channels":[...]}` |
+| Keepalive | `{"action":"ping"}` | `{"type":"pong"}` |
+
+Invalid channel names are **filtered out, not fatal** — the valid ones still subscribe and the server appends `{"type":"error","message":"Ignored invalid channels: [...]"}`. An unknown `action` returns an `error` frame and leaves the socket open.
+
+> Subscribing pushes a snapshot **immediately** rather than waiting for the next publisher tick, so a newly-mounted card renders without a blank frame.
+
+### Server → client data frames
+
+```json
+{ "type": "quote", "channel": "quote:1",
+  "data": { "instrument_id": 1, "symbol": "NIFTY 50", "last_price": 24334.30,
+            "change_pct": 0.42, "india_vix": 13.15,
+            "snap_ts": "2026-07-26T09:59:00Z", "source": "fyers" } }
+```
+```json
+{ "type": "oi", "channel": "oi:1",
+  "data": { "instrument_id": 1, "total_call_oi": 45678900,
+            "total_put_oi": 53901702, "pcr_oi": 1.18 } }
+```
+
+The `source` field carries the provider tag (`fyers` / `fyers_cached` / `fyers_chain` / `mock_fallback`) — `mock_fallback` means Fyers rejected the request and the values are synthetic.
+
+### Delivery model
+
+A background publisher loop (`app/websocket/publisher.py`) ticks every `WS_PUBLISH_INTERVAL_SECONDS` (default **3 s**) and broadcasts only to channels that **currently have subscribers** — no subscribers means no work and no upstream calls. It reads through the same cached market-data facade as the REST endpoints, so the WebSocket adds no extra broker load.
+
+> This is a **fan-out over polling**, not a broker stream. Swapping in a true Fyers streaming feed later means calling `manager.broadcast(...)` from the stream callback instead of the poll loop — the route, the manager, and the whole frontend stay unchanged.
+
+Frontend usage: `lib/liveFeed.ts` owns the single shared socket; `lib/useLiveQuotes.ts` subscribes a set of instrument ids and returns the latest quote per id, unsubscribing on unmount.

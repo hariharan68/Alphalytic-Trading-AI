@@ -17,14 +17,21 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 - **Return_5d and range_compression from price history** — `services/signal_service.py`: "return_5d / range_compression need history not present in a single snapshot, so they default to honest neutral values." A rolling price history store is needed.
 - **`ck_ocr_iv` constraint vs. IV=0 rows (RESOLVED)** — `option_chain_rows.ck_ocr_iv` allows `iv IS NULL OR iv > 0`. The Fyers provider now returns `None` for unrecoverable IV (recovered via Black-76 put-call parity), and the ingestion path never persists `iv = 0` — it stores `NULL`, so snapshots no longer fail with `CheckViolationError`.
 
+### Compliance
+
+- **Copilot interactions are not audited** — `POST /copilot/ask` writes no `AuditLog` row and persists neither the question, the grounding context, nor the answer. `audit_logs` is written **only** by `auth_service` (register / login / logout). An AI-generated answer therefore cannot be reproduced or reviewed after the fact. Needed before any regulated deployment: capture user, question, context, provider/model, and answer. See [AI_COPILOT_AND_DISCLOSURE.md](AI_COPILOT_AND_DISCLOSURE.md#audit-trail).
+
 ### Testing
 
-- **Engine unit test implementations** — engine test files (`test_options_math.py`, `test_synthesizer.py`, `test_regime.py`) are still empty stubs. `test_regime.py` is orphaned (the regime engine was removed) and should be deleted or repurposed to cover `short_covering` / `outcome`. (The GEX math **is** covered: 22 frontend vitest tests + a backend service test — see [TESTING.md](TESTING.md).)
+- **Engine unit test implementations** — the three engine test files (`test_options_math.py`, `test_synthesizer.py`, `test_regime.py`) are still **empty (0 bytes)**. `test_regime.py` is orphaned (the regime engine was removed) and should be deleted or repurposed to cover `short_covering` / `outcome`. The engines are pure Python, so this is the cheapest coverage available.
 - **Integration test suite** — No integration tests cover the full HTTP request → DB round trip.
+- **WebSocket tests** — no coverage of channel validation, `1008` auth rejection, or publisher fan-out.
+
+> Currently green: **21 backend pytest + 37 frontend vitest**. The populated backend suites are `test_expiry_rules` (9), `test_lot_freeze` (5), `test_pcr_series` (4), `test_options_lab_gex` (3); the client-side GEX and Max Pain math carry 32 of the 37 vitest tests. See [TESTING.md](TESTING.md).
 
 ### Infrastructure
 
-- **Alembic (DONE)** — `alembic/env.py` is wired to the app models/URL and `alembic/versions/` holds a real history (baseline → instrument columns → `broker_connections` → multi-tenant tables → user-profile/preferences). `uv run alembic upgrade head` builds the schema from scratch. `docs/postgres_db_creation.sql` is a reference recreate kept in sync; Alembic is the source of truth.
+- **Alembic (DONE)** — `alembic/env.py` is wired to the app models/URL and `alembic/versions/` holds a real 6-revision history (baseline → instrument columns → `broker_connections` → multi-tenant tables → user-profile/preferences → snapshot `lot_size` + `option_expiry_rule`, head `b7c41f9a2d05`). `uv run alembic upgrade head` builds the schema from scratch; in `APP_ENV=development` the backend runs it automatically at startup. `docs/postgres_db_creation.sql` is a reference recreate kept in sync; Alembic is the source of truth.
 
 ---
 
@@ -39,7 +46,7 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 - [x] Dashboard / tool auto-refresh polling (15–30 s `useFetch` intervals)
 - [x] Single-use refresh-token coalescing (no reload-logout)
 - [x] Removal of the standalone regime engine/service/router (bias folded into the synthesizer)
-- [x] **Options Lab migrated to Apache ECharts** (Multi OI & Volume, MultiStrike OI, Open Interest grouped bars) — axis tooltip, crosshair, legend toggles, zoom; never-remounted instance
+- [x] **Options Lab migrated to Apache ECharts** (Multi OI & Volume, Open Interest grouped bars, GEX, Max Pain) — axis tooltip, crosshair, legend toggles, zoom; never-remounted instance
 - [x] **Price overlays plot current-month FUTURES** (`option_chain_snapshots.future_price`), not index spot
 - [x] **IV via Black-76 put-call parity** — fixed CE-row IV showing 0.0%; unrecoverable IV → NULL / "—"
 - [x] **Gamma Exposure (GEX) tool** — client-side math (`lib/gex.ts`), `GET /options-lab/gex-series/{id}`, walls / Net-GEX-Cross / zero-gamma flip, per-1%-move scaling matching StockMojo
@@ -48,6 +55,11 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 - [x] **Multi-tenant plane** (orgs / roles / permissions / memberships / api_keys / plans / subscriptions) + `broker_connections` + DB-driven `instruments` master
 - [x] **Alembic migrations live** (`env.py` wired, real version history) — `ck_ocr_iv` IV=0 bug resolved (persist NULL)
 - [x] **Fyers `quotes()` throttle hardening** — one batched refresh + chain-derive fallback (`_spot_and_fut_from_chain`)
+- [x] **Put-Call Ratio tool** — `GET /options-lab/pcr-series/{id}`, three stacked charts reusing `MultiLineChart`, client-side timeframe resampling
+- [x] **Max Pain tool** — pain curve + sentiment donut, all math client-side in `lib/maxpain.ts` (no new endpoint — reuses `/options-lab/oi/{id}`)
+- [x] **Real-time WebSocket layer** — `/api/v1/ws` with `quote:{id}` / `oi:{id}` channels, subscriber-gated publisher, one shared frontend socket (`liveFeed.ts`)
+- [x] **Instrument-master lot-size / expiry lifecycle** — per-snapshot frozen `lot_size`, master-driven `option_expiry_rule` (weekly vs monthly), so a SEBI change is a one-row edit
+- [x] **BANK NIFTY (instrument 3)** — seeded as data only; the whole Options Lab worked with zero per-tool changes
 
 ### Near-Term
 
@@ -69,7 +81,7 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 
 - [ ] Full multi-tenant activation (RLS enforcement, per-org data isolation, billing) — the tenancy tables/plane exist; wire enforcement end-to-end
 - [ ] Production deployment configuration (Docker, reverse proxy, HTTPS)
-- [ ] SENSEX option chain support through Fyers (currently mock data only for SENSEX)
+- [ ] **True broker streaming** — replace the WS publisher's poll loop with a Fyers streaming callback feeding `manager.broadcast(...)`. The fan-out architecture (route / channels / manager / frontend) is already built for this and would not change; only the source of the tick does.
 - [ ] Backtesting harness for the synthesizer bias signal (using `signal_outcomes`)
 
 ---
@@ -81,10 +93,12 @@ Items explicitly noted in source code comments or docstrings as production gaps 
 | Mock data only for news and institutional flows even when `MARKET_DATA_VENDOR=fyers` | Fyers API does not provide news or EOD FII/DII data | Manual data entry or third-party news API integration |
 | Fyers tokens expire daily | Fyers OAuth design | Run `/auth/fyers/login` flow or paste token via `/auth/fyers/token` each morning |
 | Synthesizer `return_5d` / `range_compression`-style inputs use placeholder values | No rolling price history table | Add an `index_live_data` window query in `SignalService` |
-| No real ATR — `atr_20` estimated as `spot × 0.015` | No OHLC history | Add ATR computation from `index_live_data` |
+| `atr_20` falls back to `spot × 0.015` | Real ATR **is** computed from broker candles (`options_math.atr` over `get_history`); the 1.5% proxy applies only when that history call is unavailable or fails (`signal_service._atr_or_proxy`) | None needed in the normal path — a live Fyers session yields real ATR |
 | Smart-money signals not persisted to `smart_money_signals` table | Router computes and returns without DB write | Add DB persistence in a SmartMoneyService |
 | `rolling_5d_fii_net` and `rolling_20d_fii_net` are random approximations | Mock provider, no DB history | Query `institutional_activity` for rolling sums |
 | No production deployment docs | Not yet needed | Add Docker and Nginx config when deploying |
+| **RLS policies exist but never enforce** | Migration `359a6ec8421d` enables RLS and creates the `_tenant_isolation` policies, and `core/deps.py` sets `app.tenant_id` transaction-locally — but Postgres does not apply RLS to a **superuser**, and the documented default `DB_USER` is `postgres` | Run the app as a non-superuser role without `BYPASSRLS`. Deployment change, not a code change. App-layer scoping is primary regardless |
+| Copilot answers are not auditable | `routers/copilot.py` writes no `AuditLog` row; `audit_logs` is written only by `auth_service` | Persist question + context + provider/model + answer per call |
 
 ---
 

@@ -1,7 +1,41 @@
 # StrikeFin → Generic SaaS Platform — Migration Notes
 
 **Status:** M0 ✅ · M1 ✅ · M2 ✅ · M3 ✅ · M4 ✅ · M5 ✅ · **M6 in progress** (WebSockets ✅ · Alerts/Scanner/Strategy/… next)
-**Last updated:** 2026-07-05
+**Last updated:** 2026-07-05 · **status re-verified against the tree 2026-07-31**
+
+> ### Status addendum — 2026-07-31
+>
+> This is a **running engineering log**, kept as written. Four things changed after
+> the last entry; read the log below with these in mind.
+>
+> 1. **"Multi-broker" means the adapter *boundary*, not multiple live brokers.**
+>    Fyers is the only implemented live vendor — `MARKET_DATA_VENDOR` accepts
+>    `mock | fyers` and nothing else. An exploratory runtime broker switch
+>    (Nuvama, Zerodha Kite, a vendor-state holder) was built and then **reverted out
+>    of the tree** (`989e9d2`, "Keep broker settings Fyers-only"). The M2 adapter
+>    boundary that would host another broker is real and still in place; the
+>    additional brokers are not. Do not read M2 ✅ as "several brokers work today".
+> 2. **The generic-instrument claim held up in practice.** BANK NIFTY
+>    (`instrument_id = 3`) was added as a **seed row only** and worked end-to-end
+>    across the whole Options Lab with **zero per-tool code changes** — the
+>    strongest available evidence that M1–M4 actually de-hardcoded the app.
+> 3. **Instrument lifecycle hardened** beyond what M1 shipped: per-snapshot frozen
+>    `lot_size` and a master-driven `option_expiry_rule` (weekly vs monthly), so a
+>    SEBI lot/expiry change stays correct *over history*, not just going forward.
+>    See [INSTRUMENT_LOTSIZE_EXPIRY_ARCHITECTURE.md](INSTRUMENT_LOTSIZE_EXPIRY_ARCHITECTURE.md).
+> 4. **RLS is wired but inert under the default dev DB role.** The M5 plane
+>    (orgs / roles / permissions / memberships / api_keys / plans / subscriptions)
+>    exists and is exposed via `/orgs`, `/api-keys`, `/me/tenancy`. RLS is genuinely
+>    implemented on both ends: migration `359a6ec8421d` runs
+>    `ALTER TABLE … ENABLE ROW LEVEL SECURITY` + `CREATE POLICY …_tenant_isolation`
+>    on the tenant tables, and `core/deps.py` sets `app.tenant_id` **transaction-locally**
+>    (`set_config(..., true)`, so it cannot leak across pooled connections).
+>
+>    **The catch:** Postgres does not apply RLS to a superuser, and the documented
+>    default `DB_USER` is `postgres`. So in a stock dev setup the policies exist and
+>    are simply **never enforced**. App-layer scoping is primary; RLS is
+>    defense-in-depth. To actually get it, run the app as a **non-superuser role**
+>    with `BYPASSRLS` off — that is the remaining deployment step, not a code change.
 
 > **The core platform (M0–M5) is complete: multi-instrument, multi-broker, multi-tenant.** M6+ is breadth — additive feature modules on the finished core. **First shipped: real-time WebSocket live feeds.**
 

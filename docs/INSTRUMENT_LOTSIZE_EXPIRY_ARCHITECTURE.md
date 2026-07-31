@@ -15,15 +15,34 @@
 
 ## TL;DR
 
-- The architecture you want **already exists**: a single-source-of-truth, layered
-  instrument model. Lot size / strike step / expiry rule / vendor symbols are **not**
-  hardcoded across the code — they live in the `instruments` DB table and flow outward.
+> The four bullets below are the **original problem statement**. All four are now
+> resolved — the ✅ notes record what shipped. Sections 1+ are the design rationale,
+> preserved as written.
+
+- A single-source-of-truth, layered instrument model **already existed**: lot size /
+  strike step / expiry rule / vendor symbols are **not** hardcoded across the code —
+  they live in the `instruments` DB table and flow outward.
 - Change a lot size in **one row** → it propagates everywhere (providers → services →
   API payloads → frontend). Two caches must refresh for it to be *instant*.
-- The one thing to **decide now**: historical integrity — lot size is SEBI-controlled and
-  time-varying, and history is **not** currently frozen per snapshot.
-- Weekly-vs-monthly expiry is the **real gap**: the expiry engine only implements
-  `MONTHLY_*` rules today, and the option-expiry dropdown is hardcoded on the frontend.
+  ✅ **Done** — `cache.delete()` is real (`core/cache.py`), `invalidate_instrument_cache`
+  (`instruments/ref.py`) performs an actual delete, and `upsert_instruments` calls
+  `instrument_snapshot.refresh(db)`. Verified live with a 65 → 75 → 65 lot drill.
+- Historical integrity — lot size is SEBI-controlled and time-varying, and history was
+  **not** frozen per snapshot.
+  ✅ **Done** — `option_chain_snapshots.lot_size` freezes the value at capture time
+  (`ck_ocs_lot_size`, migration `b7c41f9a2d05`); `OptionsLabService._lot_of` reads it
+  with a master fallback for pre-column rows. Covered by `test_lot_freeze.py` (5 tests).
+- Weekly-vs-monthly expiry was the **real gap**: the expiry engine implemented only
+  `MONTHLY_*` rules, and the option-expiry dropdown was hardcoded on the frontend.
+  ✅ **Done** — `expiry.py` gained `WEEKLY_MON..WEEKLY_FRI` + `upcoming_option_expiries`,
+  driven by the new `instruments.option_expiry_rule` (`WEEKLY_TUE` for NIFTY/SENSEX,
+  `MONTHLY_LAST_THU` for BANKNIFTY). The three hardcoded next-Tuesday builders were
+  deleted; all five Options Lab tools render the backend chain's `expiry_date` via the
+  shared `fmtExpiry`. Covered by `test_expiry_rules.py` (9 tests).
+
+**Known nuance:** the *instant* invalidation path is an in-process `upsert_instruments`
+call. A **direct-SQL edit from another process** propagates only via the scheduler's
+per-tick mirror refresh (market-hours-gated) or a restart.
 
 ---
 

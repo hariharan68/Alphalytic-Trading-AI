@@ -5,6 +5,22 @@ Each entry lists the date, a one-line summary, and the primary files changed.
 
 ---
 
+## v0.9 — Put-Call Ratio + Max Pain tools, instrument lifecycle, BANK NIFTY, Fyers-only scope (2026-07-29)
+
+Completes the Options Lab at **five tools** and makes the instrument master fully data-driven.
+
+- **Put-Call Ratio tool** (`put-call-ratio`). New `GET /options-lab/pcr-series/{id}` (`options_lab_service.get_pcr_series`, cached `lab:pcr-series`) returns chain-wide per-snapshot `{t, fut, pcr, call_oi, put_oi, call_oi_chg, put_oi_chg}` — `pcr` is `null` when `call_oi == 0`, `fut` follows the futures price-overlay convention, and the synthetic 09:15 open / 15:30 close mirror `oi-series`. The UI reuses `MultiLineChart` three times (one new backward-compatible `valueFmt?` prop); timeframe (5m/15m/30m/1h) is client-side resampling.
+- **Max Pain tool** (`max-pain`). **No new endpoint** — it reuses `GET /options-lab/oi/{id}`, which already carries the full chain. All math is client-side in the pure module `frontend/src/lib/maxpain.ts` (`computePainCurve`, `maxPainStrike`, `maxPainSentiment`); pain is OI × index-points with no lot multiply (argmin is scale-invariant). `maxPainStrike` was verified to equal the backend's own `max_pain`.
+- **Instrument lot-size / expiry lifecycle.** `option_chain_snapshots.lot_size` is now **frozen per snapshot** (migration `b7c41f9a2d05`, `ck_ocs_lot_size`) so historical lot-scaled reads stay correct across a SEBI lot change; `OptionsLabService._lot_of` reads it with a master fallback, mirroring `_fut_of`. Options expiry is master-driven via the new `instruments.option_expiry_rule` (`WEEKLY_TUE` for NIFTY/SENSEX, `MONTHLY_LAST_THU` for BANKNIFTY) — distinct from the monthly futures `expiry_rule`. The frontend's hardcoded next-Tuesday builders were deleted; all tools render the backend chain's `expiry_date`.
+- **BANK NIFTY (instrument 3)** added to `seed.py` as **data only** — the entire Options Lab worked with zero per-tool changes, and the Dashboard's third top-row tile became a live BANK NIFTY spot card (see [BANKNIFTY_DASHBOARD_AND_MIGRATION_NOTES.md](BANKNIFTY_DASHBOARD_AND_MIGRATION_NOTES.md)).
+- **Broker scope reverted to Fyers-only** (`989e9d2`). An exploratory multi-broker runtime switch (Nuvama / Zerodha Kite, a vendor-state holder, and a public landing page) was reverted out of the tree. `MARKET_DATA_VENDOR` is back to `mock | fyers`, and Settings → Broker Connect is Fyers-only. Do not document those features as present.
+
+**Tests:** `test_expiry_rules.py` (9) + `test_lot_freeze.py` (5) + `test_pcr_series.py` (4) backend; `maxpain.test.ts` (10) frontend. **21 backend + 37 frontend, all green.**
+
+> **Also documented for the first time in this pass (shipped earlier, 2026-07-06):** the **real-time WebSocket layer** — `app/websocket/` (`router` / `channels` / `manager` / `publisher` / `snapshots`), `WS /api/v1/ws` with `quote:{id}` and `oi:{id}` channels, and the frontend's single shared socket (`lib/liveFeed.ts` + `useLiveQuotes`). It had been in the codebase since v0.6 with no entry in this changelog and no coverage in ARCHITECTURE.md or API_REFERENCE.md.
+
+---
+
 ## v0.8 — Gamma Exposure fixes: scaling, walls, gamma-flip, theme visibility (2026-07-17)
 
 Corrected the Options Lab **Gamma Exposure (GEX)** tool to match reference dashboards (StockMojo) and fixed dark/light theme visibility bugs.

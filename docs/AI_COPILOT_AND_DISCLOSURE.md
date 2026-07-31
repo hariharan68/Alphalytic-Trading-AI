@@ -145,7 +145,22 @@ The `entry_ref`, `stop_ref`, and `target_ref` fields in AI signals are computed 
 
 ### Audit Trail
 
-Every copilot question and every signal generation is traceable via the `audit_logs` table and the `ai_trade_signals` append-only table. The model version (`synthesizer-v1.1`) is persisted with each record for reproducibility.
+**Signal generation is auditable. Copilot questions currently are not.**
+
+| What | Where | Status |
+|---|---|---|
+| AI bias signals | `ai_trade_signals` (append-only), with `disclosure_mode` and `model_version = "synthesizer-v1.1"` persisted on every row | ✅ Implemented (`services/signal_service.py`) |
+| Auth events (register / login / logout) | `audit_logs` | ✅ Implemented (`services/auth_service.py` — the **only** writer of that table) |
+| Copilot questions & answers | — | ❌ **Not implemented.** `routers/copilot.py` performs no `AuditLog` write and does not persist the question, the assembled context, or the answer. |
+
+> **Gap worth closing before any regulated deployment.** A `POST /copilot/ask` leaves
+> no server-side record, so an AI-generated answer cannot be reproduced or reviewed
+> after the fact. Closing it means writing an `AuditLog` row (or a dedicated
+> `copilot_interactions` table) capturing the user, the question, the grounding
+> context, the provider/model used, and the returned answer. Tracked in
+> [ROADMAP.md](ROADMAP.md).
+
+The model version (`synthesizer-v1.1`) **is** persisted with each signal record for reproducibility (`MODEL_VERSION` in `services/signal_service.py`).
 
 ---
 
